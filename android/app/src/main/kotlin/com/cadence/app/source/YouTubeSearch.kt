@@ -1,0 +1,326 @@
+package com.cadence.app.source
+
+import com.metrolist.innertubex.InnerTube
+import com.metrolist.innertubex.models.YouTubeClient
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+/**
+ * A single YouTube Music search result.
+ *
+ * @param id           11-character YouTube video id, as consumed by [com.cadence.app.playback.StreamBackend.resolve].
+ * @param title        Track title.
+ * @param artist       Best-effort artist name (album / suffix runs are stripped).
+ * @param thumbnailUrl Best-effort thumbnail URL (largest rendition) or null when absent.
+ */
+data class SearchHit(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val thumbnailUrl: String? = null
+)
+
+/**
+ * Search repository over `InnerTube.search` for the YouTube Music web client.
+ *
+ * The innertubex `SearchResponse` model is raw `JsonObject`-based (there is no
+ * typed song model), so the traversal lives here as the pure functions
+ * [parseSearchResponse] and [parseSearchText]: they never touch the network and
+ * never throw, which keeps them unit-testable.
+ */
+class YouTubeSearch(
+    private val httpClient: HttpClient = defaultHttpClient(),
+    private val innerTube: InnerTube = InnerTube(httpClient)
+) {
+
+    /**
+     * Search YouTube Music.
+     *
+     * Returns an empty list on *any* transport or parse failure; callers treat
+     * "no results" and "backend unavailable" identically. Only coroutine
+     * cancellation is rethrown.
+     */
+    suspend fun search(query: String): List<SearchHit> {
+        if (query.isBlank()) return emptyList()
+        return withContext(Dispatchers.IO) {
+            try {
+                val response: HttpResponse =
+                    innerTube.search(
+                        client = YouTubeClient.WEB_REMIX,
+                        query = query,
+                        // Anonymous search: never attach account cookies.
+                        setLogin = false
+                    )
+                parseSearchText(response.bodyAsText())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                emptyList()
+            }
+        }
+    }
+
+    /** Releases library-owned coroutine work, and the [HttpClient] when we own it. */
+    fun close() {
+        runCatching { innerTube.close() }
+        runCatching { httpClient.close() }
+    }
+
+    companion object {
+
+        /** Lenient parser: InnerTube payloads carry far more keys than we read. */
+        internal val json: Json = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+        }
+
+        internal fun defaultHttpClient(): HttpClient =
+            HttpClient(OkHttp) {
+                followRedirects = true
+                // InnerTube.search posts a typed SearchBody; without this plugin
+                // Ktor cannot serialize it ("Fail to prepare request body").
+                install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true; isLenient = true }) }
+                install(HttpTimeout) {
+                    requestTimeoutMillis = 30_000L
+                    connectTimeoutMillis = 15_000L
+                    socketTimeoutMillis = 30_000L
+                }
+            }
+
+        /**
+         * Parse an InnerTube search payload from raw JSON text.
+         * Never throws: malformed input yields an empty list.
+         */
+        internal fun parseSearchText(text: String): List<SearchHit> =
+            try {
+                when (val root = json.parseToJsonElement(text)) {
+                    is JsonObject -> parseSearchResponse(root)
+                    else -> emptyList()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                emptyList()
+            }
+
+        /**
+         * Extract songs from an already-parsed search response.
+         *
+         * Handles the WEB_REMIX shapes seen in the wild:
+         * - `contents.tabbedSearchResultsRenderer.tabs[].tabContent.tabRenderer.content.sectionListRenderer`
+         * - `contents.sectionListRenderer`
+         * - `continuationContents.musicShelfContinuation`
+         *
+         * Never throws; unrecognised structures yield an empty list.
+         */
+        internal fun parseSearchResponse(root: JsonObject?): List<SearchHit> {
+            if (root == null) return emptyList()
+            val renderers = ArrayList<JsonObject>()
+
+            val contents = root["contents"] as? JsonObject
+            if (contents != null) {
+                val tabs = (contents["tabbedSearchResultsRenderer"] as? JsonObject)
+                    ?.get("tabs") as? JsonArray
+                if (tabs != null) {
+                    for (tab in tabs) {
+                        val tabContent = (tab as? JsonObject)?.get("tabContent") as? JsonObject
+                        val tabRenderer = tabContent?.get("tabRenderer") as? JsonObject
+                        collectSections(tabRenderer?.get("content") as? JsonObject ?: tabContent, renderers)
+                    }
+                }
+                // Plain (non-tabbed) layout.
+                collectSections(contents, renderers)
+            }
+
+            collectSections((root["continuationContents"] as? JsonObject), renderers)
+
+            // Last resort: the nesting differs from every known layout.
+            if (renderers.isEmpty()) collectItemRenderers(root, renderers, depth = 0)
+
+            return dedupe(renderers)
+        }
+
+        /** Resolve a node that may hold a `sectionListRenderer` (or rows directly). */
+        private fun collectSections(node: JsonObject?, out: MutableList<JsonObject>) {
+            if (node == null) return
+            val sectionList = node["sectionListRenderer"] as? JsonObject
+            val sections = (sectionList?.get("contents") as? JsonArray) ?: (node["contents"] as? JsonArray)
+            for (section in sections.orEmpty()) {
+                val obj = section as? JsonObject ?: continue
+                // A section is normally a shelf that wraps the actual rows.
+                for (key in SHELF_KEYS) {
+                    val shelf = obj[key] as? JsonObject ?: continue
+                    addItems(shelf["contents"] as? JsonArray, out)
+                }
+                // Rows may also sit directly under the section.
+                addItems(JsonArray(listOf(obj)), out, directRendererOnly = true)
+            }
+        }
+
+        private fun addItems(
+            items: JsonArray?,
+            out: MutableList<JsonObject>,
+            directRendererOnly: Boolean = false
+        ) {
+            if (items == null) return
+            for (item in items) {
+                val obj = item as? JsonObject ?: continue
+                val renderer = obj["musicResponsiveListItemRenderer"] as? JsonObject
+                when {
+                    renderer != null -> out += renderer
+                    !directRendererOnly && obj.containsKey("flexColumns") -> out += obj
+                }
+            }
+        }
+
+        /** Depth-bounded recursive scan for `musicResponsiveListItemRenderer` nodes. */
+        private fun collectItemRenderers(node: JsonElement, out: MutableList<JsonObject>, depth: Int) {
+            if (depth > MAX_DEPTH) return
+            when (node) {
+                is JsonObject ->
+                    for ((key, value) in node) {
+                        if (key == "musicResponsiveListItemRenderer") {
+                            (value as? JsonObject)?.let { out += it }
+                        } else {
+                            collectItemRenderers(value, out, depth + 1)
+                        }
+                    }
+
+                is JsonArray -> node.forEach { collectItemRenderers(it, out, depth + 1) }
+                else -> Unit
+            }
+        }
+
+        private fun dedupe(renderers: List<JsonObject>): List<SearchHit> {
+            val seen = HashSet<String>()
+            val hits = ArrayList<SearchHit>(renderers.size)
+            for (renderer in renderers) {
+                val hit = toHit(renderer) ?: continue
+                if (seen.add(hit.id)) hits += hit
+            }
+            return hits
+        }
+
+        /** Map one `musicResponsiveListItemRenderer` to a [SearchHit], or null if unusable. */
+        internal fun toHit(renderer: JsonObject): SearchHit? {
+            val id = videoId(renderer) ?: return null
+            val columns = (renderer["flexColumns"] as? JsonArray).orEmpty()
+            val title = columnText(columns.getOrNull(0))
+            if (title.isBlank()) return null
+            return SearchHit(
+                id = id,
+                title = title,
+                artist = artistText(columnText(columns.getOrNull(1))),
+                thumbnailUrl = thumbnailUrl(renderer)
+            )
+        }
+
+        /**
+         * Best-effort thumbnail URL from a renderer.
+         *
+         * Walks `thumbnail.musicThumbnailRenderer.thumbnail.thumbnails[]` and returns the
+         * `url` of the last (highest-resolution) entry, or null when any link is missing.
+         * Pure and testable: operates on an already-parsed [JsonObject], never throws.
+         */
+        internal fun thumbnailUrl(renderer: JsonObject): String? {
+            val thumb = (renderer["thumbnail"] as? JsonObject)
+                ?.get("musicThumbnailRenderer") as? JsonObject
+                ?: return null
+            val inner = thumb.get("thumbnail") as? JsonObject ?: return null
+            val array = inner.get("thumbnails") as? JsonArray ?: return null
+            val last = array.lastOrNull() as? JsonObject ?: return null
+            return (last["url"] as? JsonPrimitive)?.contentOrNull
+        }
+
+        /** videoId from `playlistItemData`, the primary navigation endpoint, or a run endpoint. */
+        private fun videoId(renderer: JsonObject): String? {
+            (renderer["playlistItemData"] as? JsonObject)
+                ?.string("videoId")
+                ?.takeIf(::isValidVideoId)
+                ?.let { return it }
+            endpointVideoId(renderer["navigationEndpoint"] as? JsonObject)?.let { return it }
+            for (column in (renderer["flexColumns"] as? JsonArray).orEmpty()) {
+                val runs = (((column as? JsonObject)
+                    ?.get("musicResponsiveListItemFlexColumnRenderer") as? JsonObject)
+                    ?.get("text") as? JsonObject)?.get("runs") as? JsonArray ?: continue
+                for (run in runs) {
+                    endpointVideoId((run as? JsonObject)?.get("navigationEndpoint") as? JsonObject)
+                        ?.let { return it }
+                }
+            }
+            return null
+        }
+
+        private fun endpointVideoId(endpoint: JsonObject?): String? {
+            if (endpoint == null) return null
+            for (key in VIDEO_ID_ENDPOINTS) {
+                (endpoint[key] as? JsonObject)
+                    ?.string("videoId")
+                    ?.takeIf(::isValidVideoId)
+                    ?.let { return it }
+            }
+            return null
+        }
+
+        private fun columnText(element: JsonElement?): String = runs(element)
+            .joinToString(separator = "") { it.string("text").orEmpty() }
+            .trim()
+
+        private fun runs(element: JsonElement?): List<JsonObject> {
+            val obj = element as? JsonObject ?: return emptyList()
+            val column = obj["musicResponsiveListItemFlexColumnRenderer"] as? JsonObject ?: obj
+            val text = column["text"] as? JsonObject ?: return emptyList()
+            return (text["runs"] as? JsonArray)?.mapNotNull { it as? JsonObject }
+                ?: listOf(text).takeIf { text["text"] is JsonPrimitive }
+                ?: emptyList()
+        }
+
+        /**
+         * Artist cells render as "Artist · Album" or "Artist • Feature".
+         * Keep the leading segment: that is the artist.
+         */
+        internal fun artistText(raw: String): String {
+            var value = raw.trim()
+            for (separator in ARTIST_SEPARATORS) {
+                val index = value.indexOf(separator)
+                if (index > 0) value = value.substring(0, index).trim()
+            }
+            return value.removeSuffix(",").trim()
+        }
+
+        internal fun isValidVideoId(id: String): Boolean =
+            id.length == 11 && id.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+
+        private fun JsonObject.string(key: String): String? =
+            (this[key] as? JsonPrimitive)?.contentOrNull
+
+        private const val MAX_DEPTH = 24
+
+        private val SHELF_KEYS = listOf(
+            "musicShelfRenderer",
+            "musicCarouselShelfRenderer",
+            "musicImmersiveCarouselShelfRenderer",
+            "gridRenderer",
+            "musicResponsiveListRenderer"
+        )
+
+        private val VIDEO_ID_ENDPOINTS =
+            listOf("watchEndpoint", "playerBrowseEndpoint", "watchPlaylistEndpoint")
+
+        private val ARTIST_SEPARATORS = listOf(" • ", " · ", " – ", " - ", ", ")
+    }
+}

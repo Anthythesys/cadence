@@ -1,0 +1,362 @@
+package com.cadence.app.playback
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import com.cadence.app.CadenceApp
+import com.cadence.app.config.AppSettings
+import com.cadence.app.config.SettingsStore
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.pow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+
+/**
+ * Media3 [MediaLibraryService] backed player service for Cadence.
+ *
+ * Responsibilities:
+ * - Hold an [ExoPlayer] instance and a [ResolvingDataSource.Factory] that resolves
+ *   `app://videoId` URIs via [ResilientStreamResolver] (refresh + retry) while passing
+ *   local `file://` / `content://` URIs through unchanged.
+ * - Load the entire persisted queue into the player playlist with real [MediaMetadata]
+ *   so the controller / lock screen show correct titles even when a stream is unresolved.
+ * - On player errors: below [AppSettings.maxConsecutiveErrors], invalidate the failed
+ *   video id and re-prepare (the resolver refreshes credentials and retries); at the limit,
+ *   skip to the next item.
+ * - Publish a [MediaLibraryService.MediaLibrarySession] so a [androidx.media3.session.MediaController]
+ *   can drive transport controls. The service manages its own foreground notification
+ *   (channel [DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID]) while a controller
+ *   is connected — the library's documented pattern for [MediaLibraryService].
+ *
+ * Dependencies come from [CadenceApp] so the service keeps the no-arg constructor
+ * Android requires.
+ */
+@OptIn(UnstableApi::class)
+class CadencePlayerService : MediaLibraryService() {
+
+    private val tag: String = "CadencePlayerService"
+
+    private var player: ExoPlayer? = null
+    private var mediaLibrarySession: MediaLibraryService.MediaLibrarySession? = null
+    private var settings: AppSettings? = null
+    private var resolver: ResilientStreamResolver? = null
+    private val consecutiveErrors = AtomicInteger(0)
+    private val sessionLock = Any()
+
+    // Loudness (LUFS) of each resolved stream, keyed by video id. Populated lazily by
+    // the ResolvingDataSource.Resolver after a successful resolve; consumed by
+    // [applyVolumeNormalization] on item transitions. A null entry means "no loudness
+    // metadata" and disables normalization for that item (we never store a null value —
+    // absence from the map is the "unknown" signal).
+    private val loudnessDbMap = java.util.concurrent.ConcurrentHashMap<String, Double>()
+
+    /** App-scope for history writes: never block the main (player) thread. */
+    private val serviceScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+
+    // Tracks the item that was current before the most recent transition, so the
+    // listener can record the PREVIOUS item when it completed (reason == AUTO).
+    private var lastMediaItem: MediaItem? = null
+
+    private val playerListener = object : Player.Listener {
+        // Guard against duplicate history records for the same media item.
+        private var lastRecordedMediaId: String? = null
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // When the transition reason is AUTO, [lastMediaItem] is the item that
+            // just finished (the player has already moved to [mediaItem]).
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                lastMediaItem?.let { prev ->
+                    if (prev.mediaId != lastRecordedMediaId) {
+                        recordHistory(prev.mediaId, prev.mediaMetadata.durationMs ?: 0L)
+                        lastRecordedMediaId = prev.mediaId
+                    }
+                }
+            }
+            lastMediaItem = mediaItem
+            // Re-apply volume for the newly active item (loudness may now be known).
+            applyVolumeNormalization()
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) {
+                lastMediaItem?.let { item ->
+                    if (item.mediaId != lastRecordedMediaId) {
+                        recordHistory(item.mediaId, item.mediaMetadata.durationMs ?: 0L)
+                        lastRecordedMediaId = item.mediaId
+                    }
+                }
+            }
+            if (playbackState == Player.STATE_READY) consecutiveErrors.set(0)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        // Pre-create the session eagerly; onGetSession() would also create it lazily
+        // on the first controller connection.
+        ensureSession()
+    }
+
+    /**
+     * Returns the [MediaLibraryService.MediaLibrarySession], building it on first use.
+     * [MediaSessionService] calls this (with a [MediaSession.ControllerInfo]) whenever a
+     * controller connects and registers the returned session via [addSession].
+     */
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibraryService.MediaLibrarySession? {
+        return ensureSession()
+    }
+
+    /** Idempotently builds the player, loads the queue and publishes the session. */
+    private fun ensureSession(): MediaLibraryService.MediaLibrarySession? {
+        synchronized(sessionLock) {
+            mediaLibrarySession?.let { return it }
+            val app = CadenceApp.getInstance(this)
+            if (app == null) {
+                Log.e(tag, "CadenceApp unavailable; player session not created")
+                return null
+            }
+            val appSettings = SettingsStore.load(
+                getSharedPreferences(PREFERENCES_FILE, Context.MODE_PRIVATE)
+            )
+            val streamResolver = app.resolver
+            val exoPlayer = buildPlayer(streamResolver)
+            exoPlayer.addListener(playerListener)
+            loadQueue(exoPlayer, app.queueRepository)
+
+            val callback = object : MediaLibraryService.MediaLibrarySession.Callback {
+                // Library browsing (onGetLibraryRoot, onGetItem, ...) is unused: Cadence
+                // exposes transport controls only; all callbacks keep their defaults.
+            }
+            val session = MediaLibraryService.MediaLibrarySession.Builder(this, exoPlayer, callback)
+                .setId(SESSION_ID)
+                .build()
+
+            this.settings = appSettings
+            this.resolver = streamResolver
+            this.player = exoPlayer
+            this.mediaLibrarySession = session
+            addSession(session)
+            return session
+        }
+    }
+
+    /**
+     * ExoPlayer wired to a [ResolvingDataSource.Factory]: `app://videoId` specs are resolved
+     * through [streamResolver] (a suspend call wrapped in [runBlocking], as in the earlier
+     * prototype); every other scheme (http, https, file, content) passes through the
+     * default data source chain.
+     */
+    /**
+     * Apply ReplayGain-lite volume normalization to the current item if enabled in
+     * settings. Gain is derived from the resolved stream's loudness (LUFS), clamped
+     * so we never amplify above full volume.
+     */
+    private fun applyVolumeNormalization() {
+        if (settings?.normalizeVolume != true) {
+            player?.setVolume(1f)
+            return
+        }
+        val videoId = player?.currentMediaItem?.mediaId ?: return
+        val loudnessDb = loudnessDbMap[videoId] ?: return
+        val gain = 10.0.pow((TARGET_LUFS - loudnessDb) / 20.0).toFloat().coerceIn(0.1f, 1.0f)
+        player?.setVolume(gain)
+    }
+
+// Record playback history safely on the IO dispatcher.
+    private fun recordHistory(trackId: String, completedMs: Long) {
+        serviceScope.launch {
+            try {
+                CadenceApp.getInstance(this@CadencePlayerService)?.history?.record(trackId, completedMs)
+            } catch (e: Exception) {
+                Log.e(tag, "Failed to record history for $trackId", e)
+            }
+        }
+    }
+
+private fun buildPlayer(streamResolver: ResilientStreamResolver): ExoPlayer {
+        val httpFactory = DefaultHttpDataSource.Factory().apply {
+            setUserAgent("Cadence/1.0")
+        }
+        // DefaultDataSource.Factory(context, httpFactory) also registers file:// and
+        // content:// data sources, so local tracks play through the same factory.
+        val baseFactory = DefaultDataSource.Factory(this, httpFactory)
+        val resolverCallback = ResolvingDataSource.Resolver { dataSpec: DataSpec ->
+            val uri = dataSpec.uri
+            if (uri != null && uri.scheme == "app") {
+                val videoId = uri.host ?: return@Resolver dataSpec
+                val result = runBlocking { streamResolver.resolve(videoId) }
+                when (result) {
+                    is ResilientStreamResolver.ResolverResult.Success -> {
+                        // Remember the resolved stream's loudness (if any) so the player
+                        // can apply ReplayGain-lite normalization once this item becomes
+                        // current. Storing a null is a no-op: absence == "unknown".
+                        result.loudnessDb?.let { loudnessDbMap[videoId] = it }
+                        val resolved = dataSpec.withUri(Uri.parse(result.url))
+                        // The extracted audio URL often requires the client's headers
+                        // (User-Agent/Referer/...). withUri preserves the spec's
+                        // existing headers; withAdditionalHeaders merges the required
+                        // ones on top, overriding the factory's default User-Agent.
+                        if (result.headers.isEmpty()) resolved
+                        else resolved.withAdditionalHeaders(result.headers)
+                    }
+                    else -> {
+                        // Clear the short negative cache right here: when the same
+                        // DataSpec is retried by the error handler, the resolver must
+                        // perform a fresh credential refresh + retry rather than
+                        // short-circuiting with "Recently failed; retry later".
+                        streamResolver.invalidate(videoId)
+                        // Never hand ExoPlayer an `app://` URI: it has no HTTP handler
+                        // for that scheme ("unknown protocol: app"). Fail fast with a
+                        // clear PlaybackException so handlePlayerError() owns recovery.
+                        throw androidx.media3.datasource.HttpDataSource.HttpDataSourceException(
+                            "Stream resolution failed for $videoId: ${(result as ResilientStreamResolver.ResolverResult.Failure).reason}",
+                            dataSpec,
+                            androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                            0
+                        )
+                    }
+                }
+            } else {
+                dataSpec
+            }
+        }
+        val dataSourceFactory = ResolvingDataSource.Factory(baseFactory, resolverCallback)
+
+        // Gapless playback: consecutive items in the progressive source chain hand
+        // over with no pause; the last item of the playlist loops back to the
+        // first instead of stopping. (Crossfading is not implemented.)
+        return ExoPlayer.Builder(this)
+            .setMediaSourceFactory(ProgressiveMediaSource.Factory(dataSourceFactory))
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                true
+            )
+            .setPauseAtEndOfMediaItems(false)
+            .build()
+    }
+
+    /**
+     * Load ALL queued songs into the playlist with real metadata. Online songs become
+     * `app://<id>` (resolved lazily); local songs use their [QueuedSong.localUri].
+     */
+    private fun loadQueue(exoPlayer: ExoPlayer, queueRepository: QueueRepository) {
+        val loaded = queueRepository.load()
+        val songs = loaded?.second.orEmpty()
+        if (songs.isEmpty()) {
+            Log.i(tag, "Queue empty; nothing loaded into the player")
+            return
+        }
+        val state = loaded?.first
+        val items = songs.map { song ->
+            val uri = when {
+                song.needsResolution || song.localUri.isNullOrBlank() -> "app://${song.id}"
+                else -> song.localUri!!
+            }
+            MediaItem.Builder()
+                .setUri(uri)
+                .setMediaId(song.id)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(song.title)
+                        .setArtist(song.artist)
+                        .build()
+                )
+                .build()
+        }
+        val startIndex = state?.index?.coerceIn(0, items.size - 1) ?: 0
+        val startPositionMs = state?.positionMs?.takeIf { it >= 0L } ?: 0L
+        exoPlayer.setMediaItems(items, startIndex, startPositionMs)
+        exoPlayer.prepare()
+        exoPlayer.play()
+        // Seed the "previous item" pointer so the first natural completion is
+        // recorded too (onMediaItemTransition fires only on transitions).
+        lastMediaItem = items[startIndex]
+    }
+
+    /**
+     * Error policy: below [AppSettings.maxConsecutiveErrors] the failing video id is
+     * invalidated (positive + negative caches) and the current item re-prepares, so the
+     * resolver refreshes credentials and retries with a fresh nonce. At the limit the
+     * player skips to the next queued item instead of looping on the broken one.
+     */
+    private fun handlePlayerError(error: PlaybackException) {
+        val exoPlayer = player ?: return
+        Log.w(tag, "Playback error ${error.errorCodeName}: ${error.message}")
+        val limit = settings?.maxConsecutiveErrors ?: AppSettings().maxConsecutiveErrors
+        if (consecutiveErrors.incrementAndGet() > limit) {
+            consecutiveErrors.set(0)
+            if (exoPlayer.hasNextMediaItem()) exoPlayer.seekToNextMediaItem()
+            return
+        }
+        // Invalidate the failed stream so the next prepare goes through a fresh
+        // credential refresh + retry. Invalidating clears BOTH the positive URL
+        // cache and the short negative cache, which otherwise short-circuits the
+        // retry with "Recently failed; retry later".
+        val uri = exoPlayer.currentMediaItem?.localConfiguration?.uri
+        if (uri != null && uri.scheme == "app") {
+            val videoId = uri.host
+            if (videoId != null) resolver?.invalidate(videoId)
+        }
+        exoPlayer.prepare()
+        exoPlayer.play()
+    }
+
+    /**
+     * [MediaSessionService] posts its notification on channel
+     * [DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID]; create it once so the
+     * foreground notification is visible on API 26+.
+     */
+    private fun createNotificationChannel() {
+        val manager: NotificationManager = getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID,
+            "Media playback",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Cadence playback controls"
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    override fun onDestroy() {
+        synchronized(sessionLock) {
+            mediaLibrarySession?.release()
+            mediaLibrarySession = null
+            player?.release()
+            player = null
+        }
+        super.onDestroy()
+    }
+
+    private companion object {
+        const val SESSION_ID = "cadence"
+        // Must match SettingsScreen's PREFERENCES_FILE.
+        const val PREFERENCES_FILE = "com.cadence.app.prefs"
+        // ReplayGain-lite target loudness (LUFS) used for volume normalization.
+        const val TARGET_LUFS = -14.0
+    }
+}

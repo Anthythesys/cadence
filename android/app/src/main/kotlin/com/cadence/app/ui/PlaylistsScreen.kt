@@ -1,0 +1,649 @@
+@file:Suppress("MemberVisibilityCanBePrivate", "EXPERIMENTAL_FEATURE_WARNING", "OVERRIDE_BY_INLINE")
+
+package com.cadence.app.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import com.cadence.app.CadenceApp
+import com.cadence.app.data.DownloadRepository
+import com.cadence.app.data.Playlist
+import com.cadence.app.data.PlaylistRepository
+import com.cadence.app.data.PlaylistSong
+import com.cadence.app.playback.PlaybackController
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Playlists screen: lists playlists, lets the user create, export, import,
+ * view and play playlist songs, and download all online songs in a playlist.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlaylistsScreen(
+    app: CadenceApp,
+    controller: PlaybackController?,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+    var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var exportError by remember { mutableStateOf<String?>(null) }
+    var importError by remember { mutableStateOf<String?>(null) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importText by remember { mutableStateOf("") }
+    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+    var showNewPlaylistDialog by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var showPlaylistSongs by remember { mutableStateOf(false) }
+
+    val playlistsState by remember { mutableStateOf<List<Playlist>>(playlists) }
+    val downloadRepository: DownloadRepository = app.downloadRepository
+    val playlistRepository: PlaylistRepository = app.playlistRepository
+    val scope = rememberCoroutineScope()
+    var pendingAddSong by remember { mutableStateOf<PlaylistSong?>(null) }
+    var confirmDeletePlaylist by remember { mutableStateOf<Playlist?>(null) }
+
+    // Load playlists on first composition
+    LaunchedEffect(Unit) {
+        loading = true
+        playlists = withContext(Dispatchers.IO) {
+            playlistRepository.load()
+        }
+        loading = false
+    }
+
+    // Export to clipboard
+    val onExport = {
+        val json = playlistRepository.exportJson()
+        val clip = ClipData.newPlainText("Cadence playlists", json)
+        clipboard.setPrimaryClip(clip)
+        exportError = "Playlists exported to clipboard"
+    }
+
+    // Import from clipboard
+    val onImport = {
+        val clip = clipboard.primaryClip
+        if (clip != null && clip.getItemCount() > 0) {
+            importText = clip.getItemAt(0).coerceToText(context).toString()
+            showImportDialog = true
+        } else {
+            importError = "Clipboard is empty"
+        }
+    }
+
+    // Handle import dialog submit
+    val onImportSubmit: () -> Unit = {
+        val text = importText
+        scope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                playlistRepository.importJson(text)
+            }
+            playlists = imported
+            importError = null
+            showImportDialog = false
+            importText = ""
+        }
+    }
+
+    // Create new playlist
+    val onCreatePlaylist = {
+        val newPlaylist = playlistRepository.create(newPlaylistName)
+        playlists = playlists + newPlaylist
+        newPlaylistName = ""
+        showNewPlaylistDialog = false
+    }
+
+    // Add song to playlist dialog
+    val addSongToPlaylistDialog: (PlaylistSong) -> Unit = { song ->
+        pendingAddSong = song
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Playlists") },
+                actions = {
+                    IconButton(onClick = onExport) {
+                        Icon(Icons.Default.Share, contentDescription = "Export playlists")
+                    }
+                    IconButton(onClick = onImport) {
+                        Icon(Icons.Default.Add, contentDescription = "Import playlists")
+                    }
+                }
+            )
+        },
+        content = { paddingValues ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues)
+                    .padding(horizontal = 16.dp)
+            ) {
+                if (loading) {
+                    Text("Loading playlists…")
+                } else if (playlists.isEmpty()) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Default.List, contentDescription = null, modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Text("No playlists yet")
+                        Spacer(Modifier.height(4.dp))
+                        Text("Create your first playlist below")
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        playlists.forEach { playlist ->
+                            item {
+                                PlaylistCard(
+                                    playlist = playlist,
+                                    onSelect = { selectedPlaylistId = playlist.id; showPlaylistSongs = true },
+                                    onAddSong = { addSongToPlaylistDialog(it) },
+                                    onDelete = { confirmDeletePlaylist = playlist }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // New playlist dialog
+                if (showNewPlaylistDialog) {
+                    NewPlaylistDialog(
+                        name = newPlaylistName,
+                        onNameChange = { newPlaylistName = it },
+                        onCreate = onCreatePlaylist,
+                        onCancel = { showNewPlaylistDialog = false }
+                    )
+                }
+
+                // Import dialog
+                if (showImportDialog) {
+                    ImportDialog(
+                        text = importText,
+                        onTextChange = { importText = it },
+                        onSubmit = onImportSubmit,
+                        onCancel = { showImportDialog = false }
+                    )
+                }
+
+                // Playlist songs screen
+                val selectedId = selectedPlaylistId
+                if (showPlaylistSongs && selectedId != null) {
+                    PlaylistSongsScreen(
+                        app = app,
+                        controller = controller,
+                        playlistId = selectedId,
+                        onBack = { showPlaylistSongs = false; selectedPlaylistId = null },
+                        onAddSong = addSongToPlaylistDialog
+                    )
+                }
+
+                // Add-to-playlist dialog
+                val pendingSong = pendingAddSong
+                if (pendingSong != null) {
+                    AddSongToPlaylistDialog(
+                        song = pendingSong,
+                        playlistRepository = playlistRepository,
+                        onDismiss = { pendingAddSong = null }
+                    )
+                }
+
+                // Confirm delete dialog
+                val toDelete = confirmDeletePlaylist
+                if (toDelete != null) {
+                    ConfirmDeleteDialog(
+                        playlist = toDelete,
+                        playlistRepository = playlistRepository,
+                        onDismiss = { confirmDeletePlaylist = null }
+                    )
+                }
+            }
+        }
+    )
+}
+
+/** One playlist card in the list. */
+@Composable
+private fun PlaylistCard(
+    playlist: Playlist,
+    onSelect: () -> Unit,
+    onAddSong: (PlaylistSong) -> Unit,
+    onDelete: (Playlist) -> Unit
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(playlist.name, style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text("${playlist.songs.size} ${if (playlist.songs.size == 1) "song" else "songs"}",
+                     style = MaterialTheme.typography.bodyMedium,
+                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Offline", style = MaterialTheme.typography.labelSmall,
+                         color = if (playlist.isOffline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.size(8.dp))
+                    if (playlist.isOffline) {
+                        Icon(Icons.Default.Check, contentDescription = "Offline playlist",
+                             modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            Spacer(Modifier.size(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                IconButton(onClick = onSelect) {
+                    Icon(Icons.Default.List, contentDescription = "View songs")
+                }
+                IconButton(onClick = { onAddSong(PlaylistSong(id = "", title = "", artist = "")) }) {
+                    Icon(Icons.Default.Add, contentDescription = "Add song")
+                }
+                IconButton(onClick = { onDelete(playlist) }) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete playlist")
+                }
+            }
+        }
+    }
+}
+
+/** Dialog to create a new playlist. */
+@Composable
+private fun NewPlaylistDialog(
+    name: String,
+    onNameChange: (String) -> Unit,
+    onCreate: () -> Unit,
+    onCancel: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("New playlist") },
+        text = {
+            TextField(
+                value = name,
+                onValueChange = onNameChange,
+                label = { Text("Playlist name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onCreate) { Text("Create") }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) { Text("Cancel") }
+        }
+    )
+}
+
+/** Dialog to import playlists from clipboard. */
+@Composable
+private fun ImportDialog(
+    text: String,
+    onTextChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onCancel: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Import playlists") },
+        text = {
+            TextField(
+                value = text,
+                onValueChange = onTextChange,
+                label = { Text("JSON text") },
+                modifier = Modifier.fillMaxWidth(),
+                maxLines = 5,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onSubmit) { Text("Import") }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel) { Text("Cancel") }
+        }
+    )
+}
+
+/** Screen showing songs in a playlist, with play-all and download-all actions. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlaylistSongsScreen(
+    app: CadenceApp,
+    controller: PlaybackController?,
+    playlistId: String,
+    onBack: () -> Unit,
+    onAddSong: (PlaylistSong) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var revision by remember { mutableIntStateOf(0) }
+    var downloading by remember { mutableStateOf<Boolean>(false) }
+    var downloadError by remember { mutableStateOf<String?>(null) }
+    val playlist = remember(revision) {
+        app.playlistRepository.load().firstOrNull { it.id == playlistId }
+    }
+    if (playlist == null) {
+        onBack()
+        return
+    }
+    val songs = playlist.songs
+
+    val onDownloadAll: () -> Unit = {
+        downloading = true
+        downloadError = null
+        scope.launch {
+            val downloadResults = withContext(Dispatchers.IO) {
+                val resolver = app.resolver
+                songs
+                    .filterNot { it.localUri != null }
+                    .map { song ->
+                        val result = resolver.resolve(song.id)
+                        if (result is com.cadence.app.playback.ResilientStreamResolver.ResolverResult.Success) {
+                            app.downloadRepository.download(song, result.url, result.headers)
+                        } else null
+                    }
+                    .filterNotNull()
+            }
+            downloading = false
+            if (downloadResults.isEmpty()) {
+                downloadError = "No online songs to download"
+            } else {
+                downloadError = "Downloaded ${downloadResults.size} songs"
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(playlist.name) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.Close, contentDescription = "Close") } },
+                actions = {
+                    IconButton(onClick = onDownloadAll) {
+                        if (downloading) {
+                            androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                        } else {
+                            Icon(Icons.Default.ShoppingCart, contentDescription = "Download all")
+                        }
+                    }
+                }
+            )
+        },
+        content = { paddingValues ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues)
+                    .padding(horizontal = 16.dp)
+            ) {
+                if (playlist.songs.isEmpty()) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Default.List, contentDescription = null, modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Text("No songs in playlist")
+                        Spacer(Modifier.height(4.dp))
+                        Text("Add songs from search or local library")
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        playlist.songs.forEach { song ->
+                            item {
+                                PlaylistSongCard(
+                                    song = song,
+                                    onAddToPlaylist = onAddSong,
+                                    onRemove = {
+                                        app.playlistRepository.removeSong(playlistId, it.id)
+                                        revision++
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Play all button
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    IconButton(
+                        onClick = {
+                            val mediaItems = songs.map { song ->
+                                val uri = if (song.localUri != null) {
+                                    android.net.Uri.fromFile(java.io.File(song.localUri!!))
+                                } else {
+                                    android.net.Uri.parse("app://${song.id}")
+                                }
+                                MediaItem.Builder()
+                                    .setUri(uri)
+                                    .setMediaId(song.id)
+                                    .setMediaMetadata(
+                                        MediaMetadata.Builder()
+                                            .setTitle(song.title)
+                                            .setArtist(song.artist)
+                                            .build()
+                                    )
+                                    .build()
+                            }
+                            if (mediaItems.isNotEmpty()) {
+                                controller?.controller?.setMediaItems(mediaItems)
+                                controller?.controller?.prepare()
+                                controller?.controller?.play()
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.List, contentDescription = "Play all")
+                    }
+                    Spacer(Modifier.size(12.dp))
+                    Text("Play all", style = MaterialTheme.typography.bodyLarge)
+                }
+
+                // Download status
+                downloadError?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    )
+}
+
+/** One song in a playlist. */
+@Composable
+private fun PlaylistSongCard(
+    song: PlaylistSong,
+    onAddToPlaylist: (PlaylistSong) -> Unit,
+    onRemove: (PlaylistSong) -> Unit
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(song.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text(song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text(song.durationMs.formatDuration(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.size(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                IconButton(onClick = { onAddToPlaylist(song) }) {
+                    Icon(Icons.Default.Add, contentDescription = "Add to another playlist")
+                }
+                IconButton(onClick = { onRemove(song) }) {
+                    Icon(Icons.Default.Delete, contentDescription = "Remove from playlist")
+                }
+            }
+        }
+    }
+}
+
+/** Dialog to add [song] to an existing or newly created playlist. */
+@Composable
+private fun AddSongToPlaylistDialog(
+    song: PlaylistSong,
+    playlistRepository: PlaylistRepository,
+    onDismiss: () -> Unit
+) {
+    var newPlaylistName by remember { mutableStateOf("") }
+    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+    val playlists = remember { playlistRepository.load() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add song to playlist") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(8.dp)
+            ) {
+                if (playlists.isNotEmpty()) {
+                    Text("Select existing playlist:", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        playlists.forEach { playlist ->
+                            FilterChip(
+                                selected = selectedPlaylistId == playlist.id,
+                                onClick = { selectedPlaylistId = playlist.id },
+                                label = { Text(playlist.name) }
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.height(8.dp))
+                    Text("No playlists yet")
+                }
+                Spacer(Modifier.height(8.dp))
+                TextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    label = { Text("New playlist name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (selectedPlaylistId != null) {
+                    playlistRepository.addSong(selectedPlaylistId!!, song)
+                    onDismiss()
+                } else if (newPlaylistName.isNotBlank()) {
+                    val newPly = playlistRepository.create(newPlaylistName)
+                    playlistRepository.addSong(newPly.id, song)
+                    onDismiss()
+                }
+            }) {
+                Text("Add")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+/** Confirm delete dialog. */
+@Composable
+private fun ConfirmDeleteDialog(
+    playlist: Playlist,
+    playlistRepository: PlaylistRepository,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete playlist?") },
+        text = { Text("This removes \"${playlist.name}\" and its ${playlist.songs.size} songs. This can't be undone.") },
+        confirmButton = {
+            TextButton(onClick = {
+                playlistRepository.delete(playlist.id)
+                onDismiss()
+            }) { Text("Delete") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+/** Extension to format duration from milliseconds. */
+private fun Int.formatDuration(): String {
+    val totalSeconds = this / 1000
+    return String.format("%d:%02d", totalSeconds / 60, totalSeconds % 60)
+}

@@ -1,0 +1,81 @@
+package com.cadence.app
+
+import android.app.Application
+import android.os.Environment
+import com.cadence.app.config.SettingsStore
+import com.cadence.app.data.DownloadRepository
+import com.cadence.app.data.LyricsRepository
+import com.cadence.app.data.PlaylistRepository
+import com.cadence.app.playback.ClientFailureStore
+import com.cadence.app.playback.CredentialRefresher
+import com.cadence.app.playback.QueueRepository
+import com.cadence.app.playback.ResilientStreamResolver
+import com.cadence.app.playback.StreamUrlCache
+import com.cadence.app.recommend.ListeningHistory
+import com.cadence.app.recommend.RankerRunner
+import com.cadence.app.source.YouTubeMusicBackend
+import com.cadence.app.source.YouTubeSearch
+import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
+import kotlinx.serialization.json.Json
+import java.io.File
+
+/** Application class exposing lazily-initialized core components. */
+class CadenceApp : Application() {
+
+    companion object {
+        @Volatile private var instance: CadenceApp? = null
+        fun getInstance(ctx: android.content.Context): CadenceApp? = ctx.applicationContext as? CadenceApp
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
+
+    private val json by lazy { Json { ignoreUnknownKeys = true } }
+    // Do NOT touch filesDir here: Android attaches the base context only after
+    // the Application constructor has run (see onCreate above).
+    private val fileDir by lazy { filesDir }
+    private val historyFile by lazy { File(fileDir, "listening_history.json") }
+    private val cache = StreamUrlCache()
+    // Lazy: applicationContext is only available AFTER Application.attachBaseContext runs,
+    // which happens after the constructor. The context enables the WebView PoToken
+    // provider (WEB_BOTGUARD); without it the extractor has no tokens at all.
+    private val backend by lazy { YouTubeMusicBackend(applicationContext) }
+
+    // --- Singletons, lazily initialised once at startup ---
+    val settingsStore: SettingsStore by lazy { SettingsStore }
+    val queueRepository: QueueRepository by lazy { QueueRepository(fileDir, json) }
+    val history: ListeningHistory by lazy { ListeningHistory(historyFile, json) }
+    val resolver: ResilientStreamResolver by lazy {
+        ResilientStreamResolver(
+            backend = backend,
+            credentialRefresher = backend as CredentialRefresher,
+            clientFailureStore = backend as ClientFailureStore,
+            urlCache = cache
+        ).also {
+            // InnerTube expects a 16-char client playback nonce (cpn=), not a UUID.
+            it.nonceGenerator = { generateClientPlaybackNonce() }
+        }
+    }
+    val youtubeSearch: YouTubeSearch by lazy { YouTubeSearch() }
+    val playlistRepository: PlaylistRepository by lazy {
+        val dir = File(fileDir, "playlists").apply { mkdirs() }
+        PlaylistRepository(dir, json)
+    }
+    val downloadRepository: DownloadRepository by lazy {
+        val indexDir = File(fileDir, "downloads").apply { mkdirs() }
+        // App-private external music storage, falling back to internal files if unavailable.
+        val musicDir = getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: File(fileDir, "music").apply { mkdirs() }
+        DownloadRepository(filesDir = musicDir, indexDir = indexDir, json = json)
+    }
+    val lyricsRepository: LyricsRepository by lazy { LyricsRepository() }
+    val rankerRunner: RankerRunner by lazy {
+        // NOTE: model may not exist in debug builds; wrap in try/catch
+        try {
+            RankerRunner.fromAssets(this, "ranker.onnx")
+        } catch (e: Exception) {
+            throw IllegalStateException("ranker.onnx not found in assets — cannot start without model", e)
+        }
+    }
+}

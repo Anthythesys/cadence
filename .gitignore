@@ -1,0 +1,24 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.iml
+.gradle/
+local.properties
+android/.idea/
+android/app/build/
+ml/artifacts_test/
+
+# --- Android / Gradle / OS build artifacts & IDE metadata ---
+android/build/
+android/.kotlin/
+android/app/build/
+android/local.properties
+android/.idea/
+android/captures/
+android/.cxx/
+android/app/release/
+*.apk
+*.aab
+*.hprof
+.idea/
+.DS_Store

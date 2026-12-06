@@ -1,0 +1,177 @@
+package com.cadence.app.playback
+
+import android.content.ComponentName
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+
+/**
+ * Client-side [MediaController] binder for [CadencePlayerService], exposed to Compose
+ * through snapshot state so the UI recomposes when playback state changes.
+ *
+ * - [connect] builds the controller async and wires state listeners; [disconnect] releases it.
+ * - Transport helpers ([play]/[pause]/[next]/[previous]/[seekTo]) are no-ops while disconnected.
+ * - A 500 ms ticker keeps [currentPositionMs] fresh while a controller is connected, so
+ *   seek bars animate without extra work in the UI.
+ * - The sleep timer is a main-thread [Handler] posted delay that pauses the controller.
+ */
+class PlaybackController {
+
+    // ---- Observable snapshot state (Compose reads these; they recompose on change). ----
+    private val _connected = mutableStateOf(false)
+    private val _isPlaying = mutableStateOf(false)
+    private val _currentTitle = mutableStateOf<String?>(null)
+    private val _currentArtist = mutableStateOf<String?>(null)
+    private val _currentPositionMs = mutableLongStateOf(0L)
+    private val _durationMs = mutableLongStateOf(0L)
+    private val _sleepTimerRemainingMs = mutableLongStateOf(0L)
+
+    val connected: Boolean get() = _connected.value
+    val isPlaying: Boolean get() = _isPlaying.value
+    val currentTitle: String? get() = _currentTitle.value
+    val currentArtist: String? get() = _currentArtist.value
+    val currentPositionMs: Long get() = _currentPositionMs.value
+    val durationMs: Long get() = _durationMs.value
+    val sleepTimerRemainingMs: Long get() = _sleepTimerRemainingMs.value
+
+    var controller: MediaController? = null
+        private set
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ticker = object : Runnable {
+        override fun run() {
+            controller?.let { c ->
+                _currentPositionMs.value = c.currentPosition.coerceAtLeast(0L)
+                _durationMs.value = c.duration.coerceAtLeast(0L)
+            }
+            mainHandler.postDelayed(this, TICKER_INTERVAL_MS)
+        }
+    }
+
+    private var sleepTimerRunnable: Runnable? = null
+    private var sleepTimerEndsAtMs: Long = 0L
+
+    /**
+     * Binds the [MediaController] to [CadencePlayerService]. Safe to call repeatedly: it
+     * releases any previous controller first.
+     */
+    fun connect(context: Context) {
+        disconnect()
+        val token = SessionToken(context, ComponentName(context, CadencePlayerService::class.java))
+        val future: ListenableFuture<MediaController> =
+            MediaController.Builder(context, token)
+                .setListener(mediaControllerListener)
+                .buildAsync()
+        Futures.addCallback(future, object : com.google.common.util.concurrent.FutureCallback<MediaController> {
+            override fun onSuccess(controller: MediaController) {
+                controller.addListener(playerListener)
+                this@PlaybackController.controller = controller
+                _connected.value = true
+                mainHandler.post(ticker)
+                syncFrom(controller)
+            }
+
+            override fun onFailure(t: Throwable) {
+                _connected.value = false
+            }
+        }, java.util.concurrent.Executor { mainHandler.post(it) })
+    }
+
+    fun disconnect() {
+        cancelSleepTimer()
+        mainHandler.removeCallbacks(ticker)
+        controller?.let { c ->
+            c.removeListener(playerListener)
+            c.release()
+        }
+        controller = null
+        _connected.value = false
+        _isPlaying.value = false
+    }
+
+    // ---- transport (no-ops when disconnected) ----
+    fun play() { controller?.play() }
+    fun pause() { controller?.pause() }
+    fun next() { controller?.seekToNextMediaItem() }
+    fun previous() { controller?.seekToPreviousMediaItem() }
+    fun seekTo(ms: Long) { controller?.seekTo(ms) }
+
+    /**
+     * [minutes] == 0 cancels; otherwise pauses playback [minutes] minutes from now.
+     * [sleepTimerRemainingMs] is kept fresh by the same ticker while the timer runs.
+     */
+    fun setSleepTimer(minutes: Int) {
+        cancelSleepTimer()
+        if (minutes <= 0) return
+        sleepTimerEndsAtMs = System.currentTimeMillis() + minutes * 60_000L
+        _sleepTimerRemainingMs.value = sleepTimerRemainingMsValue()
+        sleepTimerRunnable = Runnable {
+            controller?.pause()
+            sleepTimerEndsAtMs = 0L
+            _sleepTimerRemainingMs.value = 0L
+            sleepTimerRunnable = null
+        }
+        mainHandler.postDelayed(sleepTimerRunnable!!, minutes * 60_000L)
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerRunnable?.let { mainHandler.removeCallbacks(it) }
+        sleepTimerRunnable = null
+        sleepTimerEndsAtMs = 0L
+        _sleepTimerRemainingMs.value = 0L
+    }
+
+    private fun sleepTimerRemainingMsValue(): Long =
+        (sleepTimerEndsAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
+
+    // ---- listeners ----
+    private val mediaControllerListener = object : MediaController.Listener {
+        override fun onDisconnected(c: MediaController) {
+            _connected.value = false
+            _isPlaying.value = false
+        }
+
+        override fun onError(c: MediaController, e: androidx.media3.session.SessionError) {
+            _isPlaying.value = false
+        }
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            controller?.let { syncFrom(it) }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _isPlaying.value = isPlaying
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val c = controller ?: return
+            _durationMs.value = c.duration.coerceAtLeast(0L)
+            if (playbackState == Player.STATE_ENDED) _currentPositionMs.value = 0L
+        }
+    }
+
+    private fun syncFrom(c: MediaController) {
+        val item = c.currentMediaItem
+        if (item != null) {
+            _currentTitle.value = item.mediaMetadata.title?.toString()
+            _currentArtist.value = item.mediaMetadata.artist?.toString() ?: item.mediaMetadata.albumArtist?.toString()
+        }
+        _currentPositionMs.value = c.currentPosition.coerceAtLeast(0L)
+        _durationMs.value = c.duration.coerceAtLeast(0L)
+        if (sleepTimerEndsAtMs > 0L) _sleepTimerRemainingMs.value = sleepTimerRemainingMsValue()
+    }
+
+    companion object {
+        private const val TICKER_INTERVAL_MS = 500L
+    }
+}

@@ -1,0 +1,369 @@
+package com.cadence.app.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.Button
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import com.cadence.app.CadenceApp
+import com.cadence.app.data.PlaylistSong
+import com.cadence.app.playback.PlaybackController
+import com.cadence.app.playback.QueueRepository
+import com.cadence.app.playback.QueuedSong
+import com.cadence.app.playback.QueueState
+import com.cadence.app.source.SearchHit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private const val NOTICE_DURATION_MS = 3000L
+
+@Composable
+fun SearchScreen(
+    app: CadenceApp,
+    controller: PlaybackController,
+    modifier: Modifier = Modifier
+) {
+    var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    /** Null until the first search completes. */
+    var hits by remember { mutableStateOf<List<SearchHit>?>(null) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    // Auto-search with debounce: LaunchedEffect on query, delay 350ms, auto-search when length >= 2
+    LaunchedEffect(query) {
+        if (query.isBlank() || query.length < 2) return@LaunchedEffect
+        delay(350L)
+        // If already searching with same query, skip
+        if (searching) return@LaunchedEffect
+        searching = true
+        searchError = null
+        val result = withContext(Dispatchers.IO) {
+            runCatching { app.youtubeSearch.search(query) }
+        }
+        searching = false
+        if (result.isSuccess) {
+            hits = result.getOrNull().orEmpty()
+        } else {
+            hits = emptyList()
+            val detail = result.exceptionOrNull()?.message
+            searchError = detail?.ifEmpty { "Search failed" } ?: "Search failed"
+        }
+    }
+
+    // Manual search trigger (for backward compat) — auto-search is driven by the
+    // LaunchedEffect(query) above, so the Search button only needs the query state.
+    fun manualSearchTrigger() {
+        // No-op: LaunchedEffect(query) already triggers the debounced search.
+    }
+
+    // Auto-dismiss transient notice
+    LaunchedEffect(notice) {
+        notice?.let {
+            delay(NOTICE_DURATION_MS)
+            notice = null
+        }
+    }
+
+    fun addToQueue(hit: SearchHit) {
+        scope.launch {
+            val added = withContext(Dispatchers.IO) {
+                runCatching { appendHitToQueue(app, hit) }.getOrDefault(false)
+            }
+            notice = when {
+                !added -> "Couldn't add to the queue"
+                else -> "Added \"${hit.title}\" to the queue"
+            }
+        }
+    }
+
+    fun playHit(hit: SearchHit) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { appendHitToQueue(app, hit) }
+            }
+            val controller = controller // PlaybackController reference
+            if (controller.connected) {
+                val item = MediaItem.Builder()
+                    .setUri(android.net.Uri.parse("app://${hit.id}"))
+                    .setMediaId(hit.id)
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle(hit.title)
+                            .setArtist(hit.artist)
+                            .build()
+                    )
+                    .build()
+                controller.controller?.setMediaItems(listOf(item))
+                controller.controller?.prepare()
+                controller.controller?.play()
+                notice = "Now playing \"${hit.title}\""
+            } else {
+                notice = "Player not connected — added to queue only"
+            }
+        }
+    }
+
+    fun downloadHit(hit: SearchHit) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val result = app.resolver.resolve(hit.id)
+                if (result is com.cadence.app.playback.ResilientStreamResolver.ResolverResult.Success) {
+                    val downloaded = app.downloadRepository.download(
+                        PlaylistSong(
+                            id = hit.id,
+                            title = hit.title,
+                            artist = hit.artist,
+                            thumbnailUrl = hit.thumbnailUrl,
+                            durationMs = 0,
+                            localUri = null
+                        ),
+                        result.url,
+                        result.headers
+                    )
+                    notice = when {
+                        downloaded != null -> "Downloaded \"${downloaded.title}\""
+                        else -> "Failed to download \"${hit.title}\""
+                    }
+                } else {
+                    notice = "Failed to resolve \"${hit.title}\""
+                }
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Search songs or artists") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true
+                )
+                Button(
+                    onClick = { manualSearchTrigger() },
+                    enabled = query.isNotBlank() && !searching
+                ) {
+                    Text("Search")
+                }
+            }
+        }
+
+        notice?.let { message ->
+            item {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+
+        val currentHits = hits
+        if (currentHits != null) {
+            item {
+                Text(
+                    text = "Results",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (searching) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.size(12.dp))
+                        Text(
+                            text = "Searching…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            searchError?.let { message ->
+                item {
+                    SearchErrorCard(message)
+                }
+            }
+
+            if (currentHits.isEmpty()) {
+                item {
+                    Text(
+                        text = "No results for \"${query}\"",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            currentHits.forEach { hit ->
+                item {
+                    SearchHitCard(
+                        hit = hit,
+                        onAdd = { addToQueue(hit) },
+                        onPlay = { playHit(hit) },
+                        onDownload = { downloadHit(hit) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** One search result card. */
+@Composable
+private fun SearchHitCard(
+    hit: SearchHit,
+    onAdd: () -> Unit,
+    onPlay: () -> Unit,
+    onDownload: () -> Unit
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = hit.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = hit.artist,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onAdd) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text("Add")
+                }
+                OutlinedButton(onClick = onPlay) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text("Play")
+                }
+                OutlinedButton(onClick = onDownload) {
+                    Icon(Icons.Default.ShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text("Download")
+                }
+            }
+        }
+    }
+}
+
+/** Error card shown when the search backend is unreachable or fails. */
+@Composable
+private fun SearchErrorCard(message: String) {
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "Search failed",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+        }
+    }
+}
+
+/** Private: append hit to queue. */
+private fun appendHitToQueue(app: CadenceApp, hit: SearchHit): Boolean {
+    val repo: QueueRepository = app.queueRepository
+    val loaded = repo.load()
+    val state = loaded?.first ?: QueueState(items = emptyList())
+    val songs = loaded?.second ?: emptyList()
+    val song = QueuedSong(
+        id = hit.id,
+        title = hit.title,
+        artist = hit.artist,
+        durationMs = 0,
+        localUri = null,
+        needsResolution = true
+    )
+    val alreadyQueued = songs.any { it.id == hit.id }
+    repo.save(state, if (alreadyQueued) songs else songs + song)
+    return !alreadyQueued
+}
