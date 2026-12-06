@@ -5,6 +5,7 @@ package com.cadence.app.ui
 import android.app.Activity
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -123,7 +124,7 @@ fun PlayerScreen(
     val isLandscape = configuration.screenWidthDp > configuration.screenHeightDp
     val scrollState = rememberScrollState()
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         if (isLandscape) {
             // LANDSCAPE: Row with album art on left, scrollable content on right
             Row(modifier = Modifier.fillMaxSize()) {
@@ -141,7 +142,12 @@ fun PlayerScreen(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = CircleShape
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Album art", tint = MaterialTheme.colorScheme.primary)
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = "Album art",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(96.dp)
+                        )
                     }
                 }
 
@@ -194,7 +200,12 @@ fun PlayerScreen(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = CircleShape
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Album art", tint = MaterialTheme.colorScheme.primary)
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = "Album art",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(96.dp)
+                        )
                     }
                 }
 
