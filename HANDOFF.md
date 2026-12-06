@@ -173,5 +173,7 @@ Priority now — UI must be verifiable/drivable without vision:
 - `CadenceApp` uses `by lazy {}` everywhere — direct field initializers crash at Application construction.
 - Stream URLs are **never** persisted to disk (memory-only `StreamUrlCache`).
 - Ktor clients (search + backend) require `ContentNegotiation` on both.
+- **material3 `Surface` uses `propagateMinConstraints = true`** — a child of `Surface(Modifier.fillMaxSize())` is coerced to the surface's minimum size, so `Modifier.size(x)` inside it is silently ignored (hit with the album-art placeholder icon: it filled the art circle). Use `Modifier.requiredSize(x)` for children sized inside a fillMax `Surface`.
+- Device `4009e4` verification: uiautomator node bounds for content inside a merged-semantics container report the container size, not the child's — measure UI problems by screenshot pixel analysis (screenshot + PIL), not node bounds alone.
 - `innertubex-desktop` module is excluded + `packagingOptions { exclude("yt_ejs/yt.solver.core.min.js") }` — keep.
 - The project IS a git repo now (branch main). Commit each verified change (build + device check) with a short conventional-style message; never commit build outputs (gitignored).
