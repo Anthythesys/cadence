@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,6 +69,7 @@ fun SearchScreen(
     var searchError by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     // Auto-search with debounce: LaunchedEffect on query, delay 350ms, auto-search when length >= 2
     LaunchedEffect(query) {
@@ -81,6 +83,9 @@ fun SearchScreen(
             runCatching { app.youtubeSearch.search(query) }
         }
         searching = false
+        // Step aside once the (auto-)search settles: in landscape the soft keyboard
+        // would otherwise leave the results list with no usable viewport.
+        keyboardController?.hide()
         if (result.isSuccess) {
             hits = result.getOrNull().orEmpty()
         } else {
@@ -105,6 +110,7 @@ fun SearchScreen(
     }
 
     fun addToQueue(hit: SearchHit) {
+        keyboardController?.hide()
         scope.launch {
             val added = withContext(Dispatchers.IO) {
                 runCatching { appendHitToQueue(app, hit) }.getOrDefault(false)
@@ -117,6 +123,7 @@ fun SearchScreen(
     }
 
     fun playHit(hit: SearchHit) {
+        keyboardController?.hide()
         scope.launch {
             withContext(Dispatchers.IO) {
                 runCatching { appendHitToQueue(app, hit) }
@@ -145,6 +152,7 @@ fun SearchScreen(
     }
 
     fun downloadHit(hit: SearchHit) {
+        keyboardController?.hide()
         scope.launch {
             withContext(Dispatchers.IO) {
                 val result = app.resolver.resolve(hit.id)
