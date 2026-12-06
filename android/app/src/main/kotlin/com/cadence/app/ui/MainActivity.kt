@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -211,7 +212,13 @@ private fun MiniPlayerRow(controller: PlaybackController, onOpenPlayer: () -> Un
             Spacer(Modifier.size(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { if (controller.isPlaying) controller.pause() else controller.play() }) {
-                    Text(text = if (controller.isPlaying) "Pause" else "Play", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = if (controller.isPlaying) "Pause" else "Play",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.defaultMinSize(minWidth = 72.dp, minHeight = 40.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 IconButton(onClick = { controller.next() }) {
                     Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Next")
