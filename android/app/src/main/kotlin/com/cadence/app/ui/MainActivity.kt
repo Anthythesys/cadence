@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +41,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -194,7 +194,7 @@ private fun MiniPlayerRow(controller: PlaybackController, onOpenPlayer: () -> Un
                 }
             }
             Spacer(Modifier.size(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(0.4f)) {
                 Text(
                     text = controller.currentTitle ?: "",
                     style = MaterialTheme.typography.titleSmall,
@@ -210,12 +210,15 @@ private fun MiniPlayerRow(controller: PlaybackController, onOpenPlayer: () -> Un
                 )
             }
             Spacer(Modifier.size(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { if (controller.isPlaying) controller.pause() else controller.play() }) {
+            Row(
+                modifier = Modifier.weight(0.6f),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { if (controller.isPlaying) controller.pause() else controller.play() }) {
                     Text(
                         text = if (controller.isPlaying) "Pause" else "Play",
                         style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.defaultMinSize(minWidth = 72.dp, minHeight = 40.dp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
