@@ -3,6 +3,7 @@
 package com.cadence.app.ui
 
 import android.content.Context
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -120,9 +121,16 @@ fun DownloadsScreen(
                                             withContext(Dispatchers.IO) {
                                                 val path = downloadRepository.localPath(song.id)
                                                 if (path != null && controller?.connected == true) {
+                                                    val metadataBuilder = MediaMetadata.Builder()
+                                                        .setTitle(song.title)
+                                                        .setArtist(song.artist)
+                                                    song.thumbnailUrl?.let { url ->
+                                                        metadataBuilder.setArtworkUri(Uri.parse(url))
+                                                    }
                                                     val item = MediaItem.Builder()
                                                         .setUri(android.net.Uri.fromFile(java.io.File(path)))
                                                         .setMediaId(song.id)
+                                                        .setMediaMetadata(metadataBuilder.build())
                                                         .build()
                                                     controller.controller?.setMediaItems(listOf(item))
                                                     controller.controller?.prepare()

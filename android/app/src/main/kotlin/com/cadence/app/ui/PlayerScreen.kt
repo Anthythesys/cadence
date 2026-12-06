@@ -87,6 +87,7 @@ fun PlayerScreen(
     val scope = rememberCoroutineScope()
     val currentTitle = controller?.currentTitle
     val currentArtist = controller?.currentArtist
+    val currentArtworkUri = controller?.currentArtworkUri
     val currentPositionMs = controller?.currentPositionMs
     val durationMs = controller?.durationMs
     val isPlaying = controller?.isPlaying
@@ -143,12 +144,21 @@ fun PlayerScreen(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = CircleShape
                     ) {
-                        Icon(
-                            Icons.Default.PlayArrow,
-                            contentDescription = "Album art",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.requiredSize(96.dp)
-                        )
+                        if (currentArtworkUri != null) {
+                            AsyncImage(
+                                model = currentArtworkUri,
+                                contentDescription = "Album art",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = "Album art",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.requiredSize(96.dp)
+                            )
+                        }
                     }
                 }
 
@@ -201,12 +211,21 @@ fun PlayerScreen(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = CircleShape
                     ) {
-                        Icon(
-                            Icons.Default.PlayArrow,
-                            contentDescription = "Album art",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.requiredSize(96.dp)
-                        )
+                        if (currentArtworkUri != null) {
+                            AsyncImage(
+                                model = currentArtworkUri,
+                                contentDescription = "Album art",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = "Album art",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.requiredSize(96.dp)
+                            )
+                        }
                     }
                 }
 

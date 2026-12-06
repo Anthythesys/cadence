@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.cadence.app.CadenceApp
@@ -122,15 +123,16 @@ fun SearchScreen(
             }
             val controller = controller // PlaybackController reference
             if (controller.connected) {
+                val metadataBuilder = MediaMetadata.Builder()
+                    .setTitle(hit.title)
+                    .setArtist(hit.artist)
+                hit.thumbnailUrl?.let { url ->
+                    metadataBuilder.setArtworkUri(Uri.parse(url))
+                }
                 val item = MediaItem.Builder()
                     .setUri(android.net.Uri.parse("app://${hit.id}"))
                     .setMediaId(hit.id)
-                    .setMediaMetadata(
-                        MediaMetadata.Builder()
-                            .setTitle(hit.title)
-                            .setArtist(hit.artist)
-                            .build()
-                    )
+                    .setMediaMetadata(metadataBuilder.build())
                     .build()
                 controller.controller?.setMediaItems(listOf(item))
                 controller.controller?.prepare()

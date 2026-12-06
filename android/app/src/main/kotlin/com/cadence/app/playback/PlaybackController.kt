@@ -30,6 +30,7 @@ class PlaybackController {
     private val _isPlaying = mutableStateOf(false)
     private val _currentTitle = mutableStateOf<String?>(null)
     private val _currentArtist = mutableStateOf<String?>(null)
+    private val _currentArtworkUri = mutableStateOf<String?>(null)
     private val _currentPositionMs = mutableLongStateOf(0L)
     private val _durationMs = mutableLongStateOf(0L)
     private val _sleepTimerRemainingMs = mutableLongStateOf(0L)
@@ -38,6 +39,7 @@ class PlaybackController {
     val isPlaying: Boolean get() = _isPlaying.value
     val currentTitle: String? get() = _currentTitle.value
     val currentArtist: String? get() = _currentArtist.value
+    val currentArtworkUri: String? get() = _currentArtworkUri.value
     val currentPositionMs: Long get() = _currentPositionMs.value
     val durationMs: Long get() = _durationMs.value
     val sleepTimerRemainingMs: Long get() = _sleepTimerRemainingMs.value
@@ -165,6 +167,7 @@ class PlaybackController {
         if (item != null) {
             _currentTitle.value = item.mediaMetadata.title?.toString()
             _currentArtist.value = item.mediaMetadata.artist?.toString() ?: item.mediaMetadata.albumArtist?.toString()
+            _currentArtworkUri.value = item.mediaMetadata.artworkUri?.toString()
         }
         _currentPositionMs.value = c.currentPosition.coerceAtLeast(0L)
         _durationMs.value = c.duration.coerceAtLeast(0L)

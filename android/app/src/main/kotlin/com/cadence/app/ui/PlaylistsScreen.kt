@@ -5,6 +5,7 @@ package com.cadence.app.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -482,15 +483,16 @@ private fun PlaylistSongsScreen(
                                 } else {
                                     android.net.Uri.parse("app://${song.id}")
                                 }
+                                val metadataBuilder = MediaMetadata.Builder()
+                                    .setTitle(song.title)
+                                    .setArtist(song.artist)
+                                song.thumbnailUrl?.let { url ->
+                                    metadataBuilder.setArtworkUri(Uri.parse(url))
+                                }
                                 MediaItem.Builder()
                                     .setUri(uri)
                                     .setMediaId(song.id)
-                                    .setMediaMetadata(
-                                        MediaMetadata.Builder()
-                                            .setTitle(song.title)
-                                            .setArtist(song.artist)
-                                            .build()
-                                    )
+                                    .setMediaMetadata(metadataBuilder.build())
                                     .build()
                             }
                             if (mediaItems.isNotEmpty()) {
