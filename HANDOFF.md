@@ -20,6 +20,7 @@
 | As-you-type search | ✅ debounce fires while typing, results shown |
 | Play from search result | ✅ switches current media item, position resets |
 | Full player screen | ✅ opens from mini-player (both orientations) |
+| PlayerScreen landscape layout + rotation survival | ✅ device-verified (all controls in-bounds; PLAYING survives rotation) |
 | Download flow | ⬜ **not device-tested** |
 | Playlists / History / Queue tabs | ⬜ **not device-tested** |
 | Settings (dark mode etc.) | ⬜ **not device-tested** |
@@ -43,6 +44,7 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk ANDROID_HOME=/opt/android-sdk \
 - SDK `/opt/android-sdk` (root-owned, sudo needed for installs); JDK 17
 - ML: `python3 /home/bruno/Projects/cadence/verify.py` (9 checks); venv `~/.cache/cadence-venv` (onnx/onnxruntime/torch)
 - Docs: `README.md`, `NOTICE.md`, `LICENSE` (GPL-3.0), `docs/ARCHITECTURE.md`, `docs/BUG_ANALYSIS.md`, `verify.py`
+- Git: repo at `/home/bruno/Projects/cadence` (branch `main`, initialized 2026-12-06; baseline commit `d96257b`). No remote configured yet. Build outputs/APKs/.gradle are gitignored.
 
 ### Device (IMPORTANT — state was modified)
 
@@ -146,8 +148,8 @@ Core set: About, AccountCircle, Add, ArrowBack, Build, Call, Check, CheckCircle,
 
 ## 6. Known issues / next steps (ordered)
 
-1. **PlayerScreen is unusable in landscape** — `Column(fillMaxSize)` with fixed `height(200.dp)` album art + `spacedBy(16.dp)` has no `verticalScroll`; play/prev/next, sleep-timer chips, lyrics and seek bar fall below the fold / behind the nav bar. Fix: wrap content in `Modifier.verticalScroll(rememberScrollState())` and make the art area `weight(1f)` / content-sized.
-2. **Rotation resets the player screen** — `MainActivity` lacks `configChanges`/`rememberSaveable`, so `showPlayer` dies on rotation. Add `android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"` to the activity or use `rememberSaveable`.
+1. ✅ **DONE (2026-12-06) — PlayerScreen landscape + rotation survival.** Previously: portrait Column had no verticalScroll and fixed 200.dp art, controls fell below the fold; rotation reset the screen. Fixed: orientation-aware layout (portrait = verticalScroll column with aspect-ratio art clamped to 320.dp; landscape = weight() Row, art left / scrollable content right, all controls inside bounds), MainActivity `configChanges` + `rememberSaveable` (showPlayer/selectedTab/themeMode), close button pinned outside the scroll area. Device-verified on 4009e4: landscape title bounds 44px→1316px after follow-up fix (weight-based split + 2-line title), `state=PLAYING(3)` survives rotation, Next/Close taps work, no crashes. Commits: d96257b (baseline) → ddaafec (title fix).
+2. ✅ **DONE — see item 1.** Rotation survival was fixed and device-verified in the same change (configChanges + rememberSaveable).
 3. **No album art anywhere** — `SearchScreen.playHit` builds `MediaMetadata` with title/artist only (no `setArtworkUri(hit.thumbnailUrl)`); `PlaybackController` exposes only title/artist; `MiniPlayerRow` shows no thumbnail. Fix: set `artworkUri` when building play items, add `currentArtworkUri: String?` to `PlaybackController.syncFrom` (from `item.mediaMetadata.artworkUri`), use it in `PlayerScreen` (Coil `AsyncImage`) and `MiniPlayerRow`.
 4. **"Pause" label clips in the mini-player** in narrow widths ("Paus e"). Shorten or give the button a min width.
 5. **Untested features to device-test next** (in order): Download from search (tap `Download` → resolver → file at `/sdcard/Android/data/com.cadence.app/files/Music/<id>.m4a` + index) · Downloads tab (list/play/delete) · Playlists tab (create/add/remove/play-all/export-import via clipboard) · History tab (`recentEntries(30)` + clear) · Queue/Library tab (local scan + add-to-playlist dialog) · Settings (dark mode must actually switch the theme; gapless/normalize/lyrics/wifi-only switches; sleep-timer stepper) · Player sleep-timer chips + Lyrics toggle end-to-end.
@@ -172,4 +174,4 @@ Priority now — UI must be verifiable/drivable without vision:
 - Stream URLs are **never** persisted to disk (memory-only `StreamUrlCache`).
 - Ktor clients (search + backend) require `ContentNegotiation` on both.
 - `innertubex-desktop` module is excluded + `packagingOptions { exclude("yt_ejs/yt.solver.core.min.js") }` — keep.
-- This is not a git repository — no version control, so keep edits careful.
+- The project IS a git repo now (branch main). Commit each verified change (build + device check) with a short conventional-style message; never commit build outputs (gitignored).
