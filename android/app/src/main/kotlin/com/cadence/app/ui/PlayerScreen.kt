@@ -130,7 +130,7 @@ fun PlayerScreen(
                 // Album art - takes ~40% width, constrained by height
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.4f)
+                        .weight(0.4f)
                         .aspectRatio(1f)
                         .heightIn(max = 320.dp)
                         .padding(16.dp),
@@ -148,7 +148,7 @@ fun PlayerScreen(
                 // Scrollable content column
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth(0.6f)
+                        .weight(0.6f)
                         .fillMaxHeight()
                         .verticalScroll(scrollState)
                         .padding(PaddingValues(16.dp, 24.dp, 16.dp, 24.dp)),
@@ -166,7 +166,8 @@ fun PlayerScreen(
                         onSleepTimerChange = { sleepTimerMinutes = it },
                         showLyrics = showLyrics,
                         lyricsLoading = lyricsLoading,
-                        lyricsText = lyricsText
+                        lyricsText = lyricsText,
+                        titleMaxLines = 2
                     )
                 }
             }
@@ -208,7 +209,8 @@ fun PlayerScreen(
                     onSleepTimerChange = { sleepTimerMinutes = it },
                     showLyrics = showLyrics,
                     lyricsLoading = lyricsLoading,
-                    lyricsText = lyricsText
+                    lyricsText = lyricsText,
+                    titleMaxLines = 1
                 )
             }
         }
@@ -238,17 +240,18 @@ private fun PlayerContent(
     onSleepTimerChange: (Int) -> Unit,
     showLyrics: Boolean,
     lyricsLoading: Boolean,
-    lyricsText: String?
+    lyricsText: String?,
+    titleMaxLines: Int
 ) {
     // Title and artist
     Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally
+        horizontalAlignment = Alignment.Start
     ) {
         Text(
             text = currentTitle ?: "Unknown track",
             style = MaterialTheme.typography.headlineMedium,
-            maxLines = 1,
+            maxLines = titleMaxLines,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
         )
         Spacer(Modifier.height(4.dp))
