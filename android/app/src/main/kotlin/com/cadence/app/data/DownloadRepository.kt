@@ -72,33 +72,67 @@ class DownloadRepository(
      * The body is streamed to a `.part` temp file and atomically renamed to `<id>.m4a`.
      * Returns the [DownloadedSong] on success, or `null` when the request fails, the server
      * errors, or writing the file fails. Never throws; only coroutine cancellation propagates.
+     *
+     * @param onProgress Optional callback invoked periodically with (downloadedBytes, totalBytes).
+     *                   Default is a no-op so existing callers (and unit tests) don't need to change.
      */
     suspend fun download(
         song: PlaylistSong,
         audioUrl: String,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): DownloadedSong? = withContext(Dispatchers.IO) {
         val entry = runCatching {
             val request = okhttp3.Request.Builder()
                 .url(audioUrl)
+                // googlevideo throttles clients without a recognised User-Agent;
+                // the player uses the same one (CadencePlayerService).
+                .header("User-Agent", USER_AGENT)
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
                 .build()
             val response = client.newCall(request).execute()
             try {
-                if (!response.isSuccessful) return@runCatching null
-                val body = response.body ?: return@runCatching null
+                if (!response.isSuccessful) {
+                    return@runCatching null
+                }
+                val body = response.body
+                if (body == null) {
+                    return@runCatching null
+                }
+                val contentLength = body.contentLength()
                 filesDir.mkdirs()
                 val target = File(filesDir, "${song.id}.m4a")
                 val part = File(filesDir, "${song.id}.m4a.part")
-                java.nio.file.Files.copy(
-                    body.byteStream(),
-                    part.toPath(),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
-                )
+
+                val inputStream = body.byteStream()
+                val outputStream = java.io.FileOutputStream(part)
+                val buffer = ByteArray(64 * 1024)
+                var bytesWritten: Long = 0
+                var lastReported: Long = 0
+                var read: Int
+                while (inputStream.read(buffer).also { read = it } != -1) {
+                    outputStream.write(buffer, 0, read)
+                    bytesWritten += read
+                    // Report progress roughly every 1 MB (delta-based: an exact
+                    // modulo check would essentially never fire on network reads)
+                    if (bytesWritten - lastReported >= 1024 * 1024) {
+                        lastReported = bytesWritten
+                        onProgress(bytesWritten, contentLength)
+                    }
+                }
+                outputStream.flush()
+                outputStream.close()
+                inputStream.close()
+                onProgress(bytesWritten, contentLength)
+                outputStream.flush()
+                outputStream.close()
+                inputStream.close()
+
                 if (!part.renameTo(target)) {
                     part.copyTo(target, overwrite = true)
                 }
                 part.delete()
+
                 DownloadedSong(
                     id = song.id,
                     title = song.title,
@@ -116,6 +150,8 @@ class DownloadRepository(
         if (entry != null) {
             val current = load().filterNot { it.id == entry.id }
             saveIndex(current + entry)
+            // Final progress callback with total bytes
+            onProgress(entry.bytes, entry.bytes)
         }
         entry
     }
@@ -149,6 +185,8 @@ class DownloadRepository(
 
     private companion object {
         const val FILE_NAME = "downloads.json"
+        private const val TAG = "CadenceDL"
+        private const val USER_AGENT = "Cadence/1.0"
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .followRedirects(true)

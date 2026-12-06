@@ -68,6 +68,8 @@ fun SearchScreen(
     var hits by remember { mutableStateOf<List<SearchHit>?>(null) }
     var searchError by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    // Track in-flight downloads: hitId -> progress (0.0f to 1.0f)
+    var downloadProgress by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -153,29 +155,45 @@ fun SearchScreen(
 
     fun downloadHit(hit: SearchHit) {
         keyboardController?.hide()
+        // Mark this hit as downloading with 0% progress
+        downloadProgress = downloadProgress + (hit.id to 0f)
         scope.launch {
-            withContext(Dispatchers.IO) {
-                val result = app.resolver.resolve(hit.id)
-                if (result is com.cadence.app.playback.ResilientStreamResolver.ResolverResult.Success) {
-                    val downloaded = app.downloadRepository.download(
-                        PlaylistSong(
-                            id = hit.id,
-                            title = hit.title,
-                            artist = hit.artist,
-                            thumbnailUrl = hit.thumbnailUrl,
-                            durationMs = 0,
-                            localUri = null
-                        ),
-                        result.url,
-                        result.headers
-                    )
-                    notice = when {
-                        downloaded != null -> "Downloaded \"${downloaded.title}\""
-                        else -> "Failed to download \"${hit.title}\""
+            try {
+                withContext(Dispatchers.IO) {
+                    val result = app.resolver.resolve(hit.id)
+                    if (result is com.cadence.app.playback.ResilientStreamResolver.ResolverResult.Success) {
+                        val downloaded = app.downloadRepository.download(
+                            PlaylistSong(
+                                id = hit.id,
+                                title = hit.title,
+                                artist = hit.artist,
+                                thumbnailUrl = hit.thumbnailUrl,
+                                durationMs = 0,
+                                localUri = null
+                            ),
+                            result.url,
+                            result.headers,
+                            onProgress = { downloadedBytes, totalBytes ->
+                                val progress = if (totalBytes > 0) (downloadedBytes.toFloat() / totalBytes) else 0f
+                                downloadProgress = downloadProgress + (hit.id to progress.coerceIn(0f, 1f))
+                            }
+                        )
+                        if (downloaded != null) {
+                            val sizeMb = downloaded.bytes / (1024 * 1024)
+                            notice = "Downloaded \"${downloaded.title}\" (${sizeMb} MB)"
+                        } else {
+                            notice = "Failed to download \"${hit.title}\""
+                        }
+                    } else {
+                        notice = "Failed to resolve \"${hit.title}\""
                     }
-                } else {
-                    notice = "Failed to resolve \"${hit.title}\""
                 }
+            } catch (e: Exception) {
+                val msg = "Download error: ${e.javaClass.simpleName}: ${e.message}"
+                notice = msg
+            } finally {
+                // Remove from in-flight tracking
+                downloadProgress = downloadProgress - hit.id
             }
         }
     }
@@ -208,7 +226,16 @@ fun SearchScreen(
             }
         }
 
-        notice?.let { message ->
+        val currentHits = hits
+
+        // Show in-flight download progress notice
+        val downloadingEntry = downloadProgress.entries.firstOrNull()
+        val downloadingNotice = downloadingEntry?.let { entry ->
+            val hit = currentHits?.firstOrNull { it.id == entry.key }
+            hit?.let { "Downloading \"${it.title}\"… ${(entry.value * 100).toInt()}%" }
+        }
+
+        (downloadingNotice ?: notice)?.let { message ->
             item {
                 Text(
                     text = message,
@@ -217,8 +244,6 @@ fun SearchScreen(
                 )
             }
         }
-
-        val currentHits = hits
         if (currentHits != null) {
             item {
                 Text(
@@ -270,6 +295,7 @@ fun SearchScreen(
                 item {
                     SearchHitCard(
                         hit = hit,
+                        progress = downloadProgress[hit.id],
                         onAdd = { addToQueue(hit) },
                         onPlay = { playHit(hit) },
                         onDownload = { downloadHit(hit) }
@@ -284,10 +310,13 @@ fun SearchScreen(
 @Composable
 private fun SearchHitCard(
     hit: SearchHit,
+    progress: Float? = null,
     onAdd: () -> Unit,
     onPlay: () -> Unit,
     onDownload: () -> Unit
 ) {
+    val isDownloading = progress != null
+    val percentText = if (isDownloading) "${(progress * 100).toInt()}%" else "Download"
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
@@ -324,10 +353,13 @@ private fun SearchHitCard(
                     Spacer(Modifier.size(6.dp))
                     Text("Play")
                 }
-                OutlinedButton(onClick = onDownload) {
+                OutlinedButton(
+                    onClick = onDownload,
+                    enabled = !isDownloading
+                ) {
                     Icon(Icons.Default.ShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(6.dp))
-                    Text("Download")
+                    Text(percentText)
                 }
             }
         }
