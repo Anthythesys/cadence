@@ -26,12 +26,14 @@ import kotlinx.serialization.json.contentOrNull
  * @param title        Track title.
  * @param artist       Best-effort artist name (album / suffix runs are stripped).
  * @param thumbnailUrl Best-effort thumbnail URL (largest rendition) or null when absent.
+ * @param type         Result type: "Song", "Video", "Playlist", or "Album".
  */
 data class SearchHit(
     val id: String,
     val title: String,
     val artist: String,
-    val thumbnailUrl: String? = null
+    val thumbnailUrl: String? = null,
+    val type: String = "Song"
 )
 
 /**
@@ -221,11 +223,13 @@ class YouTubeSearch(
             val columns = (renderer["flexColumns"] as? JsonArray).orEmpty()
             val title = columnText(columns.getOrNull(0))
             if (title.isBlank()) return null
+            val rawArtist = columnText(columns.getOrNull(1))
             return SearchHit(
                 id = id,
                 title = title,
-                artist = artistText(columnText(columns.getOrNull(1))),
-                thumbnailUrl = thumbnailUrl(renderer)
+                artist = artistForTyped(rawArtist),
+                thumbnailUrl = thumbnailUrl(renderer),
+                type = hitType(rawArtist)
             )
         }
 
@@ -301,6 +305,46 @@ class YouTubeSearch(
             }
             return value.removeSuffix(",").trim()
         }
+
+        /**
+         * Extract the type token from a raw artist column text like "Song • Artist",
+         * "Video • Artist", "Playlist • ...", or "Album • ...".
+         * Returns "Song" when the type is unrecognised.
+         */
+        internal fun hitType(raw: String): String {
+            val trimmed = raw.trim()
+            for (typeToken in TYPE_TOKENS) {
+                if (trimmed.startsWith(typeToken)) {
+                    val after = trimmed.substring(typeToken.length).trim()
+                    if (after.isNotEmpty()) return typeToken.trim().trimEnd('•', '·', '–', '-', ',').trim()
+                    return "Song"
+                }
+            }
+            return "Song"
+        }
+
+        /**
+         * Derive the artist name from raw column text that may start with a type token
+         * like "Song • Artist" or "Video • Artist". Strips the leading type token before
+         * applying the existing artistText logic.
+         */
+        internal fun artistForTyped(raw: String): String {
+            val trimmed = raw.trim()
+            // Check for type tokens first
+            for (typeToken in TYPE_TOKENS) {
+                if (trimmed.startsWith(typeToken)) {
+                    val after = trimmed.substring(typeToken.length).trim()
+                    if (after.isNotEmpty()) {
+                        return artistText(after)
+                    }
+                    return ""
+                }
+            }
+            // No type token present; artistText already handles separators
+            return artistText(trimmed)
+        }
+
+        private val TYPE_TOKENS = listOf("Song • ", "Video • ", "Playlist • ", "Album • ")
 
         internal fun isValidVideoId(id: String): Boolean =
             id.length == 11 && id.all { it.isLetterOrDigit() || it == '-' || it == '_' }

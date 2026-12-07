@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingCart
+import com.cadence.app.ui.CadenceIcons
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -225,20 +226,19 @@ private fun MiniPlayerRow(controller: PlaybackController, onOpenPlayer: () -> Un
                 horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = { if (controller.isPlaying) controller.pause() else controller.play() }) {
-                    Text(
-                        text = if (controller.isPlaying) "Pause" else "Play",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(onClick = { controller.next() }) {
-                    Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Next")
-                }
-                IconButton(onClick = onOpenPlayer) {
-                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Open full player")
-                }
+                    IconButton(onClick = { if (controller.isPlaying) controller.pause() else controller.play() }) {
+                        Icon(
+                            if (controller.isPlaying) CadenceIcons.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (controller.isPlaying) "Pause" else "Play",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(onClick = { controller.next() }) {
+                        Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Next")
+                    }
+                    IconButton(onClick = onOpenPlayer) {
+                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Open full player")
+                    }
             }
         }
     }

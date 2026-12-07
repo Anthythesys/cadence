@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
+import com.cadence.app.ui.CadenceIcons
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -318,12 +319,11 @@ private fun PlayerContent(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TextButton(onClick = { if (isPlaying == true) controller?.pause() else controller?.play() }) {
-            Text(
-                text = if (isPlaying == true) "Pause" else "Play",
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+        IconButton(onClick = { if (isPlaying == true) controller?.pause() else controller?.play() }) {
+            Icon(
+                if (isPlaying == true) CadenceIcons.Pause else Icons.Default.PlayArrow,
+                contentDescription = if (isPlaying == true) "Pause" else "Play",
+                tint = MaterialTheme.colorScheme.primary
             )
         }
         IconButton(onClick = { controller?.previous() }) {

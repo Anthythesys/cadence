@@ -245,6 +245,25 @@ class SearchParserTest {
     }
 
     @Test
+    fun `hitType extracts the type token from raw text`() {
+        assertEquals("Song", YouTubeSearch.hitType("Song • Artist One"))
+        assertEquals("Video", YouTubeSearch.hitType("Video • Artist Two"))
+        assertEquals("Playlist", YouTubeSearch.hitType("Playlist • Some Playlist"))
+        assertEquals("Album", YouTubeSearch.hitType("Album • Artist Three"))
+        assertEquals("Song", YouTubeSearch.hitType("Unknown • Artist")) // unrecognised → default
+    }
+
+    @Test
+    fun `artistForTyped strips the type token and returns the artist`() {
+        assertEquals("Artist One", YouTubeSearch.artistForTyped("Song • Artist One"))
+        assertEquals("Artist Two", YouTubeSearch.artistForTyped("Video • Artist Two • Extra"))
+        assertEquals("Some Artist", YouTubeSearch.artistForTyped("Playlist • Some Artist"))
+        assertEquals("Artist Three", YouTubeSearch.artistForTyped("Album • Artist Three"))
+        // No type token: artistText is applied as-is
+        assertEquals("Cher", YouTubeSearch.artistForTyped("Cher · Believe (Remastered)"))
+    }
+
+    @Test
     fun `thumbnail url uses the largest rendition and is null when absent`() {
         // Inner `musicResponsiveListItemRenderer` objects (as [YouTubeSearch.toHit] consumes).
         val withThumb = """

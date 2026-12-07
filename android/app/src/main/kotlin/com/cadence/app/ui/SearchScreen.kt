@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingCart
+import com.cadence.app.source.SearchHit
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
@@ -48,7 +49,6 @@ import com.cadence.app.playback.PlaybackController
 import com.cadence.app.playback.QueueRepository
 import com.cadence.app.playback.QueuedSong
 import com.cadence.app.playback.QueueState
-import com.cadence.app.source.SearchHit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -292,18 +292,92 @@ fun SearchScreen(
                 }
             }
 
-            currentHits.forEach { hit ->
-                item {
-                    SearchHitCard(
-                        hit = hit,
-                        progress = downloadProgress[hit.id],
-                        onAdd = { addToQueue(hit) },
-                        onPlay = { playHit(hit) },
-                        onDownload = { downloadHit(hit) }
+            // Group hits by type in stable order: Songs → Videos → Playlists → Albums
+                val songs = currentHits.filter { it.type == "Song" }
+                val videos = currentHits.filter { it.type == "Video" }
+                val playlists = currentHits.filter { it.type == "Playlist" }
+                val albums = currentHits.filter { it.type == "Album" }
+                val others = currentHits.filter { it.type !in listOf("Song", "Video", "Playlist", "Album") }
+
+                fun sectionHeader(label: String) = item {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
+
+                if (songs.isNotEmpty()) {
+                    sectionHeader("Songs")
+                    for (hit in songs) {
+                        item {
+                            SearchHitCard(
+                                hit = hit,
+                                progress = downloadProgress[hit.id],
+                                onAdd = { addToQueue(hit) },
+                                onPlay = { playHit(hit) },
+                                onDownload = { downloadHit(hit) }
+                            )
+                        }
+                    }
+                }
+                if (videos.isNotEmpty()) {
+                    sectionHeader("Videos")
+                    for (hit in videos) {
+                        item {
+                            SearchHitCard(
+                                hit = hit,
+                                progress = downloadProgress[hit.id],
+                                onAdd = { addToQueue(hit) },
+                                onPlay = { playHit(hit) },
+                                onDownload = { downloadHit(hit) }
+                            )
+                        }
+                    }
+                }
+                if (playlists.isNotEmpty()) {
+                    sectionHeader("Playlists")
+                    for (hit in playlists) {
+                        item {
+                            SearchHitCard(
+                                hit = hit,
+                                progress = downloadProgress[hit.id],
+                                onAdd = { addToQueue(hit) },
+                                onPlay = { playHit(hit) },
+                                onDownload = { downloadHit(hit) }
+                            )
+                        }
+                    }
+                }
+                if (albums.isNotEmpty()) {
+                    sectionHeader("Albums")
+                    for (hit in albums) {
+                        item {
+                            SearchHitCard(
+                                hit = hit,
+                                progress = downloadProgress[hit.id],
+                                onAdd = { addToQueue(hit) },
+                                onPlay = { playHit(hit) },
+                                onDownload = { downloadHit(hit) }
+                            )
+                        }
+                    }
+                }
+                if (others.isNotEmpty()) {
+                    sectionHeader("Others")
+                    for (hit in others) {
+                        item {
+                            SearchHitCard(
+                                hit = hit,
+                                progress = downloadProgress[hit.id],
+                                onAdd = { addToQueue(hit) },
+                                onPlay = { playHit(hit) },
+                                onDownload = { downloadHit(hit) }
+                            )
+                        }
+                    }
+                }
             }
-        }
     }
 }
 
