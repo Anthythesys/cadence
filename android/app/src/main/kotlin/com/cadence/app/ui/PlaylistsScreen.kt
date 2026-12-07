@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -155,40 +157,48 @@ fun PlaylistsScreen(
         pendingAddSong = song
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Playlists") },
-                actions = {
-                    IconButton(onClick = onExport) {
-                        Icon(Icons.Default.Share, contentDescription = "Export playlists")
-                    }
-                    IconButton(onClick = onImport) {
-                        Icon(Icons.Default.Add, contentDescription = "Import playlists")
-                    }
-                }
-            )
-        },
-        content = { paddingValues ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(paddingValues)
-                    .padding(horizontal = 16.dp)
-            ) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
+    ) {
+        // Compact action row: the app-level top bar already shows the tab title,
+        // and a nested TopAppBar left no vertical room for content in landscape.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onExport) {
+                Icon(Icons.Default.Share, contentDescription = "Export playlists")
+            }
+            IconButton(onClick = onImport) {
+                Icon(Icons.Default.Add, contentDescription = "Import playlists")
+            }
+        }
                 if (loading) {
                     Text("Loading playlists…")
                 } else if (playlists.isEmpty()) {
+                    // Scrollable: in landscape the viewport is short enough to clip
+                    // a centered empty state (button unreachable otherwise).
                     Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(Icons.Default.List, contentDescription = null, modifier = Modifier.size(48.dp))
                         Spacer(Modifier.height(12.dp))
                         Text("No playlists yet")
                         Spacer(Modifier.height(4.dp))
                         Text("Create your first playlist below")
+                        Spacer(Modifier.height(16.dp))
+                        androidx.compose.material3.Button(
+                            onClick = { showNewPlaylistDialog = true }
+                        ) {
+                            androidx.compose.material3.Text("Create playlist")
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -259,9 +269,7 @@ fun PlaylistsScreen(
                         onDismiss = { confirmDeletePlaylist = null }
                     )
                 }
-            }
-        }
-    )
+    }
 }
 
 /** One playlist card in the list. */
