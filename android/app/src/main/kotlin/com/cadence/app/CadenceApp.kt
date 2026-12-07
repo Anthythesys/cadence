@@ -13,6 +13,7 @@ import com.cadence.app.playback.ResilientStreamResolver
 import com.cadence.app.playback.StreamUrlCache
 import com.cadence.app.recommend.ListeningHistory
 import com.cadence.app.recommend.RankerRunner
+import com.cadence.app.source.SpotifyTrackResolver
 import com.cadence.app.source.YouTubeMusicBackend
 import com.cadence.app.source.YouTubeSearch
 import com.cadence.app.source.spotify.SpotifyApi
@@ -82,4 +83,5 @@ class CadenceApp : Application() {
         }
     }
     val spotifyApi: SpotifyApi by lazy { spotifyClient }
+    val spotifyResolver: SpotifyTrackResolver by lazy { SpotifyTrackResolver(youtubeSearch::search) }
 }
