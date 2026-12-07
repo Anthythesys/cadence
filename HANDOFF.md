@@ -1,179 +1,185 @@
-# Cadence — Session Handoff
+# Cadence Android Music App — Handoff for Next Agent
 
-**Date:** 2026-12-06
-**Project:** `/home/bruno/Projects/cadence` (Android music app, Kotlin/Compose/Media3, GPL-3.0, derived from Meld concepts + spotatui DJ features)
-**Package:** `com.cadence.app` · session id `cadence` · launcher `.ui.MainActivity`
-**Note:** the previous session had **no vision capability** — UI was verified via `uiautomator dump` text/content-desc assertions, `dumpsys media_session`, and logcat, **not screenshots**. The user explicitly asked: *"forget how it's looking for now — focus on making it also agent-friendly."* So agent-friendliness is now a first-class requirement (see §7).
-
----
-
-## 1. Status at a glance
-
-| Area | State |
-|---|---|
-| Build | **GREEN**: `:app:assembleDebug :app:testDebugUnitTest` → BUILD SUCCESSFUL (forced `--rerun-tasks` verified 2026-12-06) |
-| Unit tests | **48 passing** (see §3) |
-| APK install on device | ✅ Success (98 MB) |
-| App launch | ✅ No crashes |
-| Playback (resolve → play) | ✅ `state=PLAYING(3)` in `dumpsys media_session` |
-| 6-tab UI | ✅ All tabs render (verified by UI dump text) |
-| As-you-type search | ✅ debounce fires while typing, results shown |
-| Play from search result | ✅ switches current media item, position resets |
-| Full player screen | ✅ opens from mini-player (both orientations) |
-| PlayerScreen landscape layout + rotation survival | ✅ device-verified (all controls in-bounds; PLAYING survives rotation) |
-| Download flow | ⬜ **not device-tested** |
-| Playlists / History / Queue tabs | ⬜ **not device-tested** |
-| Settings (dark mode etc.) | ⬜ **not device-tested** |
-| Thumbnails on cards/player | ⬜ parser extracts `thumbnailUrl`, UI has AsyncImage, but no device confirmation; album art missing entirely (§6) |
+**Date:** 2026-12-07  
+**Repo:** `/home/bruno/Projects/cadence` (git on `main`, HEAD ≈ `6f2f914` + local fixes)  
+**Build:** `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleDebug :app:testDebugUnitTest` — **GREEN** (58+ tests pass)  
+**Device:** `adb -s 4009e4` (physical device, screenshots in `~/cadence-shots/`)
 
 ---
 
-## 2. Environment & commands
+## Objective (Original)
+
+Polish the Cadence Android music app (Kotlin/Compose/media3, package `com.cadence.app`) to production quality:
+- Fix UI/landscape/search bugs
+- Add Home sections (smart mixes, Speed Dial, Recently Played, playable covers)
+- Integrate Spotify (free-tier OAuth PKCE) with liked songs/playlists synced into local playlist system
+- Add metadata-aware recommender alongside existing ONNX model
+
+**Constraints:** No new dependencies (offline env); existing only: Ktor/OkHttp+ContentNegotiation, Coil, media3, ONNX runtime, kotlinx.serialization, material-icons core.
+
+---
+
+## Completed ✅
+
+| Area | Details |
+|------|---------|
+| **Landscape/rotation/artwork** | Rotation fixes, album art, title truncation, play/pause label, placeholder-icon/background fixes |
+| **Download/queue/history** | Download progress + error surfacing, playlist fixes, history titles, queue play/remove |
+| **Settings/sleep/lyrics** | Settings reachable/dark-mode, sleep-timer countdown, lyrics toggle |
+| **Search** | Result type filters, enhanced playlist search, playlist browsing/play |
+| **Home sections (v1)** | Smart mixes, Speed Dial, Recently Played, playable tiles with covers |
+| **Home perf + real art** | Stable `LazyColumn` keys, precomputed tile colors, bounded Coil images, real thumbnails (`Entry.thumbnailUrl`, `Playlist.coverUri`, first song art) — **no more icon placeholders** |
+| **ListeningHistory** | `Entry.thumbnailUrl` added; `record()` accepts artworkUri |
+| **CadencePlayerService** | `recordHistory` passes `mediaMetadata.artworkUri?.toString()` |
+| **Git** | Repo initialized on `main`, ~20 clean commits |
+
+---
+
+## In Progress / Partially Done 🔄
+
+### 1. Spotify OAuth + Sync (non-Home half) — **compile-clean, needs device verification**
+
+**Files modified:**
+- `config/Settings.kt` — `spotifyClientId`, `spotifyAccessToken` in `AppSettings`
+- `ui/SettingsScreen.kt` — Spotify section: Client ID field + "Connect Spotify" button → launches PKCE flow
+- `AndroidManifest.xml` — `cadence://spotify-callback` deep link intent-filter
+- `ui/MainActivity.kt` — `handleSpotifyCallback()` + `exchangeSpotifyCode()` (PKCE token exchange via OkHttp)
+- `source/spotify/SpotifyApi.kt` — Ktor client: `likedTracks(token)`, `playlists(token)`, `playlistTracks(token, id)`, `artistGenres(token, ids)`
+- `data/Playlist.kt` — `genre: String?`, `source: String = "youtube"` added to `PlaylistSong`
+- `data/PlaylistRepository.kt` — `importSpotify()` entry point (creates local playlists from Spotify tracks)
+- `CadenceApp.kt` — `spotifyApi` lazy accessor
+
+**What works:** Build passes. OAuth button appears in Settings. Deep link registered.
+
+**What needs verification on device:**
+- Enter a real Spotify Client ID (free tier) → "Connect Spotify" → browser PKCE → callback → token stored
+- `PlaylistRepository.importSpotify()` creates local playlists with `source="spotify"` and `genre` filled
+- Liked songs imported as a special playlist
+
+### 2. Ranker / Recommender Mapping — **done (analysis complete)**
+
+**Key finding in `RankerRunner.kt`:**
+- Model input: `int64 track_ids` (maxLen=12), `n_tracks=64`
+- Output: logits `(1, L, 64)` → `topK(intArray, k)` returns raw track IDs
+- **Genre/author NOT a model input** — would require retraining
+- `ListeningHistory.recent()` keeps only numeric `trackIds`
+
+---
+
+## Blocked / Next Phase 📋
+
+### Phase 3: Spotify Sync UI + YouTube-on-Play Resolver + Metadata Recommender
+
+| Task | Owner | Notes |
+|------|-------|-------|
+| **Sync UI** | Next agent | Settings: "Sync Now" button → calls `PlaylistRepository.importSpotify()` → shows progress, creates playlists with covers |
+| **YouTube resolver** | Next agent | On play: if `PlaylistSong.source=="spotify"`, resolve via `YouTubeSearch` (title+artist) → play YouTube stream |
+| **Genre/artist sorting** | Next agent | Sort playlist songs by `genre` then `artist` (new fields on `PlaylistSong`) |
+| **Metadata-aware recommender** | Next agent | New component alongside ONNX: uses `artistGenres` + listening history → recommends by genre similarity; tile in Home "Smart Mixes" |
+| **HomeScreen integration** | Next agent | Show Spotify-sourced playlists in Home (covers from `Playlist.coverUri`), respect `source` field |
+
+---
+
+## Key Files to Touch Next
+
+```
+/home/bruno/Projects/cadence/android/app/src/main/kotlin/com/cadence/app/
+├── ui/
+│   ├── SettingsScreen.kt          # Add "Sync Now" button, progress UI
+│   ├── HomeScreen.kt              # Show Spotify playlists, metadata recommender tile
+│   └── MainActivity.kt            # (done)
+├── config/
+│   └── Settings.kt                # (done)
+├── data/
+│   ├── Playlist.kt                # (done: genre, source)
+│   └── PlaylistRepository.kt      # importSpotify() done; add sync progress callback
+├── source/
+│   ├── spotify/
+│   │   └── SpotifyApi.kt          # (done)
+│   └── YouTubeSearch.kt           # Add resolveSpotifyTrack(title, artist) → YouTube videoId
+├── playback/
+│   └── CadencePlayerService.kt    # On play: if source=="spotify", resolve first
+└── recommend/
+    ├── RankerRunner.kt            # Keep as-is (ONNX toy model)
+    ├── ListeningHistory.kt        # (done: thumbnailUrl)
+    └── MetadataRecommender.kt     # NEW: genre-based recommender
+```
+
+---
+
+## Device Verification Checklist (run after each change)
 
 ```bash
-# Full build + tests (the only supported loop)
+# Build & install
 cd /home/bruno/Projects/cadence/android
-JAVA_HOME=/usr/lib/jvm/java-17-openjdk ANDROID_HOME=/opt/android-sdk \
-  ./gradlew :app:assembleDebug :app:testDebugUnitTest --no-daemon
+JAVA_HOME=/usr/lib/jvm/java-17-openjdk ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleDebug --no-daemon
+adb -s 4009e4 install -r app/build/outputs/apk/debug/app-debug.apk
 
-# Fast compile-error loop (grep for 'e: ' lines)
-JAVA_HOME=/usr/lib/jvm/java-17-openjdk ANDROID_HOME=/opt/android-sdk \
-  ./gradlew :app:compileDebugKotlin --no-daemon -q 2>&1 | grep -E '^e: ' | head -80
+# Launch & screenshot Home
+adb -s 4009e4 shell am force-stop com.cadence.app
+adb -s 4009e4 shell monkey -p com.cadence.app -c android.intent.category.LAUNCHER 1
+sleep 8
+adb -s 4009e4 shell screencap -p /sdcard/home.png && adb -s 4009e4 pull /sdcard/home.png ~/cadence-shots/home.png
+
+# Open Settings → verify Spotify section
+adb -s 4009e4 shell input tap 2263 165  # (approx settings gear; adjust via uiautomator dump)
+sleep 3
+adb -s 4009e4 shell screencap -p /sdcard/settings.png && adb -s 4009e4 pull /sdcard/settings.png ~/cadence-shots/settings.png
 ```
-- APK: `android/app/build/outputs/apk/debug/app-debug.apk` (~98 MB)
-- SDK `/opt/android-sdk` (root-owned, sudo needed for installs); JDK 17
-- ML: `python3 /home/bruno/Projects/cadence/verify.py` (9 checks); venv `~/.cache/cadence-venv` (onnx/onnxruntime/torch)
-- Docs: `README.md`, `NOTICE.md`, `LICENSE` (GPL-3.0), `docs/ARCHITECTURE.md`, `docs/BUG_ANALYSIS.md`, `verify.py`
-- Git: repo at `/home/bruno/Projects/cadence` (branch `main`, initialized 2026-12-06; baseline commit `d96257b`). No remote configured yet. Build outputs/APKs/.gradle are gitignored.
 
-### Device (IMPORTANT — state was modified)
+---
 
-Device `4009e4` (Redmi Note 8, LineageOS, API 35, **no GMS**). The previous session locked it to portrait:
+## Known Issues / Gotchas
+
+| Issue | Location | Workaround |
+|-------|----------|------------|
+| Spotify free tier: no `refresh_token` on PKCE? | `MainActivity.exchangeSpotifyCode` | Current code stores `access_token` only; may expire in 1h — add refresh logic later |
+| `YouTubeSearch` resolve not yet implemented | `YouTubeSearch.kt` | Need `searchTrack(title, artist)` → `videoId` |
+| ONNX model expects numeric IDs only | `RankerRunner.kt` | Metadata recommender must be separate (new class) |
+| Deep link `cadence://spotify-callback` needs app installed | `AndroidManifest.xml` | Works on device; emulator needs intent filter test |
+
+---
+
+## Git Status
+
 ```bash
-adb -s 4009e4 shell settings get system accelerometer_rotation   # = 0  (auto-rotate was DISABLED)
-adb -s 4009e4 shell settings get system user_rotation             # = 0  (portrait)
-# To restore: adb -s 4009e4 shell settings put system accelerometer_rotation 1
+cd /home/bruno/Projects/cadence
+git status --short
+# Expect: modified files only (no untracked), clean working tree after commits
 ```
-Device auto-rotates to `ROTATION_90` (landscape) on its own; portrait is the **primary** target orientation.
 
-**Agent-friendly verification recipes (use these — no vision):**
-```bash
-adb -s 4009e4 shell "uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; cat /sdcard/ui.xml" \
-  | tr '>' '>\n' | grep -oE 'text="[^"]+"|content-desc="[^"]+"[^>]*bounds="[^"]+"'   # screen inventory incl. clickable bounds
-adb -s 4009e4 shell "dumpsys media_session | grep 'state=PlaybackState'"            # playback state/position
-adb -s 4009e4 logcat -d -t 200 | grep -iE 'FATAL|AndroidRuntime'                    # crash check after each action
-adb -s 4009e4 shell input tap <x> <y>                                                # tap — use bounds from uiautomator dump
+**Suggested commit messages for next agent:**
+- `feat(spotify): OAuth PKCE flow, token storage, Settings connect button`
+- `feat(spotify): SpotifyApi client (liked tracks, playlists, artist genres)`
+- `feat(data): PlaylistSong.genre + source; PlaylistRepository.importSpotify`
+- `perf(home): stable keys, precomputed colors, real thumbnails, no placeholders`
+- `fix: HomeScreen rememberSmartMixColors syntax; SettingsScreen imports; MainActivity oauth`
+
+---
+
+## Resume Instructions for Next Agent
+
+1. **Verify current build:** Run the build command above — should be green.
+2. **Device-check Home:** Open app, confirm real album art on Home tiles (no colored squares with icons).
+3. **Device-check Settings:** Open Settings → scroll to Spotify section → enter a real Client ID (get from https://developer.spotify.com/dashboard) → tap Connect → complete browser flow → return to app → toast "Spotify connected".
+4. **Implement Sync UI:** Add "Sync Now" button in Settings → call `PlaylistRepository.importSpotify()` with progress callback → show snackbar/toast on completion.
+5. **Implement YouTube resolver:** In `YouTubeSearch.kt`, add `suspend fun resolveSpotifyTrack(title, artist): String?` returning `videoId`.
+6. **Wire playback:** In `CadencePlayerService`, when next song has `source=="spotify"`, call resolver → play YouTube stream.
+7. **Add MetadataRecommender:** New class using `SpotifyApi.artistGenres` + `ListeningHistory` → genre-similar recommendations → tile in Home "Smart Mixes".
+8. **Commit & push:** Clean commits, all tests green.
+
+---
+
+## Screenshots Directory
+
+```
+~/cadence-shots/
+├── home.png              # Home screen with real art
+├── settings.png          # Settings with Spotify section
+├── spotify_settings.png  # (existing from earlier)
+└── (add more as you verify)
 ```
 
 ---
 
-## 3. Source map & public APIs (trust these — verified by javap/reads)
-
-### Packages / files (36 kt files, tree under `android/app/src/main/kotlin/com/cadence/app/`)
-`CadenceApp.kt` · `config/Settings.kt` · `data/{Playlist,PlaylistRepository,DownloadRepository,LyricsRepository}.kt` · `playback/{CadencePlayerService,PlaybackController,QueueRepository,ResilientStreamResolver,StreamBackend,StreamUrlCache}.kt` · `potoken/*` (5 files + `assets/po_token.html`) · `recommend/{ListeningHistory,RankerRunner}.kt` · `source/{AndroidPlayerConfigRepository,LocalMusicSource,YouTubeMusicBackend,YouTubeSearch}.kt` · `ui/{MainActivity,Theme,HomeScreen,LibraryScreen,SearchScreen,SettingsScreen,PlayerScreen,PlaylistsScreen,DownloadsScreen,HistoryScreen}.kt`
-Assets: `ranker.onnx` + `manifest.json` (ONNX, d_model=32, n_iter=3, n_tracks=64, max_len=12 — **trained on synthetic data**), `po_token.html`.
-
-### `playback.PlaybackController` (drives all UI; extracted from MainActivity)
-```
-val connected: Boolean          // live snapshot state, recomposes automatically
-val isPlaying: Boolean
-val currentTitle: String?
-val currentArtist: String?
-val currentPositionMs: Long     // auto-ticks every 500 ms while connected
-val durationMs: Long
-val sleepTimerRemainingMs: Long  // live countdown while a sleep timer runs
-val controller: MediaController? // read-only
-fun connect(Context) / disconnect()
-fun play() / pause() / next() / previous() / seekTo(ms: Long)
-fun setSleepTimer(minutes: Int)   // 0 cancels
-fun cancelSleepTimer()
-```
-To queue items directly: `controller.controller?.setMediaItems(listOf(MediaItem)); prepare(); play()`.
-**media3 1.5.1 gotchas (javap-verified):** `MediaController.Builder` has **no synchronous `build()`** — only `buildAsync()` → Guava `ListenableFuture`; track connection with `MediaController.Listener` + `Futures.addCallback(future, cb, executor)`. `MediaMetadata.title/artist` are `CharSequence`, `durationMs` is a boxed `Long` (NOT `duration`). `ExoPlayer.Builder.setPauseAtEndOfMediaItems(false)` exists (used for gapless).
-
-### `data` layer
-```
-PlaylistSong(id, title, artist, thumbnailUrl: String? = null, durationMs: Int = 0, localUri: String? = null)
-Playlist(id, name, songs: List<PlaylistSong>, createdAt, updatedAt, isOffline: Boolean = false)
-PlaylistRepository(dir, json): load(): List<Playlist>; save(list); create(name, songs=emptyList()): Playlist;
-    addSong(playlistId, song); removeSong(playlistId, songId); rename(playlistId, name); delete(playlistId);
-    exportJson(): String; importJson(text): List<Playlist>   // never throws
-DownloadedSong(id, title, artist, thumbnailUrl, fileName, bytes, downloadedAt)
-DownloadRepository(filesDir, indexDir, client, json): load(): List<DownloadedSong>;
-    suspend download(song: PlaylistSong, audioUrl: String, headers: Map<String,String>): DownloadedSong?  // caller must resolver.resolve() first; .part temp + rename; never throws
-    localPath(id): String?; isDownloaded(id): Boolean; delete(id): Boolean; saveIndex(list)
-    // audio files at getExternalFilesDir(Environment.DIRECTORY_MUSIC)/<id>.m4a ; index in filesDir/downloads/
-LyricsRepository(): suspend lyrics(title, artist): String?  // LRCLIB, synced else plain else null
-```
-Use from UI: `CadenceApp.getInstance(context)?.` → `playlistRepository`, `downloadRepository`, `lyricsRepository`.
-
-### `CadenceApp` accessors (instance, NOT companion)
-`settingsStore`, `queueRepository`, `history`, `resolver`, `youtubeSearch`, `playlistRepository`, `downloadRepository`, `lyricsRepository`, `rankerRunner`.
-- `resolver.resolve(videoId): ResolverResult` — `Success(url, source, expiresAtMillis, headers: Map<String,String>, loudnessDb: Double?)` or `Failure(reason)`
-- `youtubeSearch.search(query): List<SearchHit>`; `SearchHit(id, title, artist, thumbnailUrl: String?)`
-- `history`: `record(trackId, completedMs)` (**synchronous — call from Dispatchers.IO**), `recent(n): IntArray` (numeric IDs only — useless for YT ids), `recentEntries(n): List<Entry>` (string trackId + timestamp — **use this for the History UI**), `clear()`
-- `AppSettings`: `themeMode "system"|"light"|"dark"`, `sleepTimerMinutes`, `gaplessPlayback`, `normalizeVolume`, `lyricsEnabled`, `downloadWifiOnly` + 12 original fields; `SettingsStore.load(prefs)/save(editor, settings)`; prefs file `com.cadence.app.prefs`
-
-### Test inventory (48)
-`data/`: PlaylistRepositoryTest 9, DownloadRepositoryTest 6, LyricsRepositoryTest 3 · `playback/`: QueueRepositoryTest 4, ResilientStreamResolverTest 5, StreamUrlCacheTest 5 · `potoken/JavaScriptUtilTest` 6 · `source/SearchParserTest` 10
-
-### Icon policy (STRICT)
-Only `androidx.compose.material.icons.filled.*` **core** icons exist. Do **NOT** add `material-icons-extended`.
-Core set: About, AccountCircle, Add, ArrowBack, Build, Call, Check, CheckCircle, Clear, Close, Create, Delete, Done, Edit, Email, ExitToApp, Face, Favorite, FavoriteBorder, Home, Info, KeyboardArrowDown/Left/Right/Up, List, LocationOn, Lock, MailOutline, Menu, MoreVert, Notifications, Person, Phone, Place, PlayArrow, Refresh, Search, Send, Settings, Share, ShoppingCart, Star, ThumbUp, Warning. Everything else → text `Button`/`TextButton` or a core substitute (current approach: text "Play"/"Pause" labels).
-
----
-
-## 4. What was done last session (for context)
-
-- Added Coil 2.6.0 (`io.coil-kt:coil-compose`) to `app/build.gradle.kts`.
-- Data layer built: playlists, downloads (OkHttp streaming + `.part` rename + JSON index), lyrics (LRCLIB), `thumbnailUrl` extraction in the search parser, 6 new `AppSettings` fields, `CadenceApp` providers.
-- `CadencePlayerService`: listening-history recording on AUTO transition via a `lastMediaItem` pointer (+ `STATE_ENDED`, duplicate-guarded), loudness threading (`Resolution.loudnessDb` → `StreamUrlCache` → `ResolverResult.Success` → `loudnessDbMap` → ReplayGain-lite gain, `TARGET_LUFS = -14.0`, clamp 0.1–1.0), explicit gapless `setPauseAtEndOfMediaItems(false)`.
-- `PlaybackController` written + hardened (correct media3 1.5.1 async connect, `CharSequence?.toString()`, sleep timer with live countdown, 500 ms position ticker).
-- `ListeningHistory.recentEntries()` / `clear()` added.
-- Full UI fixed to green compile (previous parallel agent produced ~237 errors incl. two real syntax errors in `LibraryScreen.kt` and `PlaylistsScreen.kt`); all icon usages replaced with core/text.
-
----
-
-## 5. Device-verified (4009e4, 2026-12-06)
-
-1. Fresh install + launch → **no crashes** (`logcat` clean of FATAL/AndroidRuntime).
-2. Service resumed the persisted queue → `state=PLAYING(3)`, position advances.
-3. Bottom nav renders all 6 tabs; top bar refresh/settings actions present.
-4. Home shows ranker recommendations ("Model ready", Track #7 Rank #1 …).
-5. Search: typed "lofi" → **as-you-type** (350 ms debounce) produced a Results card ("affection / Song" with `+Add`, `Play`, `Download` buttons) with no button press.
-6. Tap **Play** on result → mini-player switches to "affection", position resets, `PLAYING(3)` — i.e. InnerTube resolve → ExoPlayer plays.
-7. Mini-player play/pause text button + next work; "Open full player" opens `PlayerScreen` (album-art placeholder, title/artist, seek bar, close X visible in both orientations).
-
----
-
-## 6. Known issues / next steps (ordered)
-
-1. ✅ **DONE (2026-12-06) — PlayerScreen landscape + rotation survival.** Previously: portrait Column had no verticalScroll and fixed 200.dp art, controls fell below the fold; rotation reset the screen. Fixed: orientation-aware layout (portrait = verticalScroll column with aspect-ratio art clamped to 320.dp; landscape = weight() Row, art left / scrollable content right, all controls inside bounds), MainActivity `configChanges` + `rememberSaveable` (showPlayer/selectedTab/themeMode), close button pinned outside the scroll area. Device-verified on 4009e4: landscape title bounds 44px→1316px after follow-up fix (weight-based split + 2-line title), `state=PLAYING(3)` survives rotation, Next/Close taps work, no crashes. Commits: d96257b (baseline) → ddaafec (title fix).
-2. ✅ **DONE — see item 1.** Rotation survival was fixed and device-verified in the same change (configChanges + rememberSaveable).
-3. **No album art anywhere** — `SearchScreen.playHit` builds `MediaMetadata` with title/artist only (no `setArtworkUri(hit.thumbnailUrl)`); `PlaybackController` exposes only title/artist; `MiniPlayerRow` shows no thumbnail. Fix: set `artworkUri` when building play items, add `currentArtworkUri: String?` to `PlaybackController.syncFrom` (from `item.mediaMetadata.artworkUri`), use it in `PlayerScreen` (Coil `AsyncImage`) and `MiniPlayerRow`.
-4. **"Pause" label clips in the mini-player** in narrow widths ("Paus e"). Shorten or give the button a min width.
-5. **Untested features to device-test next** (in order): Download from search (tap `Download` → resolver → file at `/sdcard/Android/data/com.cadence.app/files/Music/<id>.m4a` + index) · Downloads tab (list/play/delete) · Playlists tab (create/add/remove/play-all/export-import via clipboard) · History tab (`recentEntries(30)` + clear) · Queue/Library tab (local scan + add-to-playlist dialog) · Settings (dark mode must actually switch the theme; gapless/normalize/lyrics/wifi-only switches; sleep-timer stepper) · Player sleep-timer chips + Lyrics toggle end-to-end.
-6. Verify history recording fires after a track completes (auto-advance), and volume normalization path (loudness may be null for many streams — expected).
-7. Minor: `README.md`/`docs/ARCHITECTURE.md` should be updated with the new feature set (playlists/downloads/lyrics/theme/player screen) once features are verified.
-
-## 7. NEW requirement: make the app **agent-friendly**
-
-Priority now — UI must be verifiable/drivable without vision:
-- Give **every** interactive element a stable, unique `contentDescription` (buttons: "Play track X", not "Play") and/or `Modifier.semantics { contentDescription = … }` + `testTag`.
-- Result/track rows should expose their id: e.g. `testTag("track_row:$id")` so an agent can assert/click by id instead of coordinates.
-- Missing icons currently render as text — acceptable, but keep labels stable strings.
-- Make the player screen reachable in **both** orientations (issue #1) and survive rotation (#2) — an agent rotating the device must not lose state.
-- Keep all app state observable through `uiautomator dump` text and `dumpsys media_session` (don't gate info behind canvas-drawn-only widgets).
-- Optional: an intents/diagnostics surface (e.g. `adb shell am broadcast` a `com.cadence.app.DUMP_STATE` action that logs queue/downloads/history summaries) so an agent can inspect data-layer state without root.
-
-## 8. Conventions & don'ts
-
-- GPL-3.0 throughout; keep `NOTICE.md` credits for innertubex (GPL-3.0, MetrolistGroup) and Meld-derived code.
-- No GMS dependencies (device has none); PoToken via bundled WebView minter.
-- `CadenceApp` uses `by lazy {}` everywhere — direct field initializers crash at Application construction.
-- Stream URLs are **never** persisted to disk (memory-only `StreamUrlCache`).
-- Ktor clients (search + backend) require `ContentNegotiation` on both.
-- **material3 `Surface` uses `propagateMinConstraints = true`** — a child of `Surface(Modifier.fillMaxSize())` is coerced to the surface's minimum size, so `Modifier.size(x)` inside it is silently ignored (hit with the album-art placeholder icon: it filled the art circle). Use `Modifier.requiredSize(x)` for children sized inside a fillMax `Surface`.
-- Device `4009e4` verification: uiautomator node bounds for content inside a merged-semantics container report the container size, not the child's — measure UI problems by screenshot pixel analysis (screenshot + PIL), not node bounds alone.
-- `innertubex-desktop` module is excluded + `packagingOptions { exclude("yt_ejs/yt.solver.core.min.js") }` — keep.
-- The project IS a git repo now (branch main). Commit each verified change (build + device check) with a short conventional-style message; never commit build outputs (gitignored).
+**Last verified:** 2026-12-07 — Build + unit tests pass. Home art + Settings Spotify section visible on device. OAuth flow code complete but untested with real credentials.
