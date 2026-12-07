@@ -9,7 +9,7 @@ cadence is a clean-room Android client for YouTube Music that combines resilient
 1. **Resilient playback** — resolve and play YouTube Music tracks despite YouTube's bot-detection (PoToken, visitor-data, client token rotation) by detecting `StreamResolveException` early and refreshing credentials before giving up or auto-skipping.
 2. **AI-driven queue continuation** — rank candidate next-tracks from listening history using a tiny transformer model (~15–51 k params), consuming an ONNX artifact at runtime.
 3. **Local-file support** — fall back to device-local audio when the source flag requests it.
-4. **Full user control** — streaming bitrate, DJ-backend choices, theme overrides via YAML config (inspired by spotatui).
+4. **Full user control** — in-app Settings screen (model weights, playback & queue, stream-cache TTL, audio quality, sleep timer, System/Light/Dark theme with live switching, gapless/normalize/lyrics/wifi-only switches).
 5. **GPL-3.0 compliance** — the entire app is distributed as free software under GPL-3.0.
 
 ## Stack
@@ -17,85 +17,156 @@ cadence is a clean-room Android client for YouTube Music that combines resilient
 | Layer | Technology |
 |---|---|
 | UI | Kotlin, Jetpack Compose (Material 3) |
-| Media Engine | AndroidX Media3 ExoPlayer (`ExoPlayer` + `DefaultHttpDataSource`) |
-| Stream Resolution | Custom backend wrapping `innertubex::InnerTubeExtractor.extract()` |
-| Persistence | Room DB (`FormatEntity`, `PersistPlayerState`, `QueueRepository`) — **never stores playable URLs** |
+| Media Engine | AndroidX Media3 1.5.1 (`ExoPlayer` + `ResolvingDataSource` over `DefaultHttpDataSource`) |
+| Stream Resolution | Custom backend wrapping `innertubex::InnerTubeExtractor.extract()` (v0.5.2, JitPack, GPL-3.0), no GMS |
+| PoToken | Bundled WebView minter (`potoken/`) — BotGuard challenge solved in-app |
+| Persistence | Plain JSON files + `SharedPreferences` (`com.cadence.app.prefs`) — **never stores playable URLs** |
 | Ranking Model | Python-trained transformer → exported to ONNX (`artifacts/ranker.onnx`) → consumed via ONNX Runtime Mobile on Android |
-| Configuration | `~/.config/cadence/config.yml` (YAML), mirroring spotatui-style ergonomics |
-| CI / Build | Gradle; requires JDK 17 + Android SDK 35 (note: unavailable on this build machine) |
+| Configuration | `AppSettings` data class persisted as JSON in `SharedPreferences` via `SettingsStore` (`config/Settings.kt`) |
+| Images | Coil 2.6.0 (album art from `MediaMetadata.artworkUri`) |
+| CI / Build | Gradle 8.11.1 wrapper; JDK 17 + Android SDK 35 (verified on the build machine, see Build Prerequisites) |
 
 ## Component Diagram (textual)
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│  CadenceActivity  (Compose UI)                              │
-│  ┌───────────┐  ┌──────────────────────────────────────┐   │
-│  │ NowPlaying│  │ SettingsPanel (YAML-driven knobs)    │   │
-│  └─────┬─────┘  └──────────────────────────────────────┘   │
-│        │                                                    │
-│        ▼                                                    │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │ CadencePlayerService (Media3 ExoPlayer wrapper)       │   │
-│  │  ┌──────────────┐  ┌──────────────────────────────┐  │   │
-│  │  │ Resilient     │  │ RankerRunner                 │  │   │
-│  │  │ StreamResolver│  │  · load artifacts/ranker.onnx│  │   │
-│  │  └──────┬───────┘  └──────────────┬───────────────┘  │   │
-│  │         │                         │                   │   │
-│  │         │                         │                   │   │
-│  │  ┌──────▼───────┐  ┌──────────────▼───────────────┐  │   │
-│  │  │ StreamBackend │  │ ListeningHistory             │  │   │
-│  │  │  · YouTubeMusic│  │  · recent tracks             │  │   │
-│  │  │  · LocalFiles  │  │  · embeddings                │  │   │
-│  │  └──────────────┘  └──────────────────────────────┘  │   │
-│  │                                                      │   │
-│  │  ┌──────────────────┐  ┌─────────────────────────┐  │   │
-│  │  │ StreamUrlCache   │  │ QueueRepository          │  │   │
-│  │  │ (in-memory 500-TTL)│ │ (Room: FormatEntity,    │  │   │
-│  │  │                  │  │  PersistPlayerState,      │  │   │
-│  │  │  ⚠ NO URL stored │  │  QueueItem)               │  │   │
-│  │  └──────────────────┘  └─────────────────────────┘  │   │
-│  └──────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│  MainActivity  (Compose UI, 6 bottom-nav tabs + gear)        │
+│  ┌────────┬────────┬────────┬──────────┬──────────┬────────┐ │
+│  │  Home  │  Queue │ Search │Playlists │Downloads │History │ │
+│  └────────┴────────┴────────┴──────────┴──────────┴────────┘ │
+│  ┌──────────────────────────┐  ┌───────────────────────────┐ │
+│  │ PlayerScreen             │  │ SettingsScreen (top-bar   │ │
+│  │  mini-player → full,     │  │  gear): model knobs,      │ │
+│  │  portrait + landscape,   │  │  playback/queue, cache    │ │
+│  │  sleep timer (countdown),│  │  TTL, lookahead, sleep    │ │
+│  │  lyrics toggle (LRCLIB), │  │  timer, theme (live),     │ │
+│  │  album art (Coil)        │  │  audio quality, switches  │ │
+│  └─────────────┬────────────┘  └─────────────┬─────────────┘ │
+│                │                             │               │
+│                ▼                             ▼               │
+│  ┌──────────────────────────────────────────────────────────┐ │
+│  │ CadencePlayerService (media3 MediaLibraryService, 1.5.1) │ │
+│  │  ┌──────────────┐  ┌──────────────────────────────────┐  │ │
+│  │  │ Resilient     │  │ RankerRunner                     │  │ │
+│  │  │ StreamResolver│  │  · load artifacts/ranker.onnx    │  │ │
+│  │  │  app://<id> → │  │  · ONNX Runtime Mobile           │  │ │
+│  │  │  refresh+retry│  └────────────────┬───────────────┘  │ │
+│  │  └──────┬───────┘                     │                 │ │
+│  │  ┌──────▼───────────────────────┐  ┌──▼───────────────┐ │ │
+│  │  │ StreamBackend                │  │ ListeningHistory │ │ │
+│  │  │  · YouTubeMusicBackend       │  │  trackId/title/  │ │ │
+│  │  │    (innertubex + PoToken     │  │  artist/         │ │ │
+│  │  │     WebView minter)          │  │  timestamp       │ │ │
+│  │  │  · LocalMusicSource          │  └──────────────────┘ │ │
+│  │  └──────────────────────────────┘                        │ │
+│  │  ┌──────────────────┐  ┌──────────────────────────────┐  │ │
+│  │  │ StreamUrlCache   │  │ PlaybackController           │  │ │
+│  │  │ (memory-only TTL │  │  shared UI state: track,     │  │ │
+│  │  │  ⚠ NO URL on     │  │  currentArtworkUri, sleep    │  │ │
+│  │  │  disk, ever)     │  │  timer countdown             │  │ │
+│  │  └──────────────────┘  └──────────────────────────────┘  │ │
+│  └──────────────────────────────────────────────────────────┘ │
+│  Data layer (JSON + SharedPreferences, com.cadence.app.prefs):
+│  QueueRepository · PlaylistRepository (clipboard export/import)
+│  DownloadRepository (OkHttp + .part rename) · LyricsRepository
+│  (LRCLIB) · SettingsStore (AppSettings)
+└──────────────────────────────────────────────────────────────┘
 ```
 
-## Data Flow — Playing a Song
+## Module / File Map
+
+35 Kotlin files under `android/app/src/main/kotlin/com/cadence/app/`:
+
+| Package | Files | Responsibility |
+|---|---|---|
+| — | `CadenceApp.kt` | `Application` subclass; lazy singletons (incl. `SettingsStore`) |
+| `config/` | `Settings.kt` | `AppSettings` data class + `SettingsStore` (JSON in `SharedPreferences`) |
+| `data/` | `Playlist.kt`, `PlaylistRepository.kt`, `DownloadRepository.kt`, `LyricsRepository.kt` | Playlists (JSON, clipboard export/import); offline downloads (OkHttp streaming, `.part` → rename, JSON index, live progress); lyrics (LRCLIB) |
+| `playback/` | `CadencePlayerService.kt`, `PlaybackController.kt`, `ResilientStreamResolver.kt`, `StreamBackend.kt`, `StreamUrlCache.kt`, `QueueRepository.kt` | media3 session + history recording + normalization/gapless; shared UI state; the stall fix; backend abstraction; memory-only URL cache; queue persistence |
+| `potoken/` | `CadenceTokenProvider.kt`, `PoTokenGenerator.kt`, `PoTokenWebView.kt`, `PoTokenResult.kt`, `PoTokenException.kt`, `JavaScriptUtil.kt` | Bundled WebView PoToken (BotGuard) minter — no GMS |
+| `recommend/` | `RankerRunner.kt`, `ListeningHistory.kt` | ONNX ranker; history entries (trackId/title/artist/timestamp) |
+| `source/` | `YouTubeMusicBackend.kt`, `YouTubeSearch.kt`, `LocalMusicSource.kt`, `AndroidPlayerConfigRepository.kt` | innertubex extraction; as-you-type search; MediaStore scan; remote player-config with embedded fallback |
+| `ui/` | `MainActivity.kt`, `HomeScreen.kt`, `SearchScreen.kt`, `PlaylistsScreen.kt`, `DownloadsScreen.kt`, `HistoryScreen.kt`, `LibraryScreen.kt`, `PlayerScreen.kt`, `SettingsScreen.kt`, `Theme.kt` | 6 bottom-nav tabs (Home / Queue / Search / Playlists / Downloads / History), full player, settings, live theme switching |
+| `util/` | `Result.kt` | Result helpers |
+
+## Data Flow — Search → Resolve → Play
 
 ```
-User taps track (video_id "dQw4w9WgXcQ")
+Search tab: keystrokes (debounced)
   │
   ▼
-CadencePlayerService.play(video_id)
+YouTubeSearch (InnerTube via innertubex, anonymous, PoToken from WebView minter)
   │
-  ├─► StreamUrlCache.get(video_id) ──hit──► use cached URL
-  │                                          │
-  │                                         miss
-  │                                          │
-  ▼                                          ▼
-ResilientStreamResolver.resolve(video_id)
+  ▼
+Result list (user taps a track)
   │
-  ├─► inner Backend.fetch(video_id)
+  ▼
+Track added to queue as MediaItem("app://<id>")   ← never a URL
+  │
+  ▼
+CadencePlayerService (media3 session, MediaLibraryService)
+  │
+  ├─► onPlaybackStateChanged / auto-transition / ENDED
+  │        └─► ListeningHistory.record(trackId, title, artist, timestamp)
+  │
+  ├─► ResolvingDataSource → ResilientStreamResolver.resolve("app://<id>")
   │       │
-  │       ├─ success ──► cache URL (TTL 600 s); return to caller
+  │       ├─► StreamUrlCache.get(<id>) ──hit──► use cached URL (memory only)
+  │       │                                          │
+  │       │                                         miss
+  │       │                                          │
+  │       ▼                                          ▼
+  │       ├─► inner StreamBackend.fetch(<id>)
+  │       │       │
+  │       │       ├─ success ──► cache URL (TTL, default 600 s); return to caller
+  │       │       │
+  │       │       └─ StreamResolveException
+  │       │              │
+  │       │              ├─► clear cached failure state
+  │       │              ├─► refresh credentials (PoToken / visitor data)
+  │       │              ├─► fetch(<id>, new_nonce)   ← retry once
+  │       │              │       │
+  │       │              │       ├─ success ──► same path
+  │       │              │       └─ failure ──► cache negative (TTL 300 s)
+  │       │              │
+  │       │              └─► return Failure(reason)
+  │       │                     │
+  │       │                     ├─► mapped to PlaybackException
+  │       │                     └─► only then skipOnError() (if configured)
   │       │
-  │       └─ StreamResolveException
-  │              │
-  │              ├─► ClientFailureStore.clear()
-  │              ├─► CredentialRefresher.refresh()
-  │              ├─► fetch(video_id, new_nonce)   ← retry once
-  │              │       │
-  │              │       ├─ success ──► same path
-  │              │       └─ failure ──► cache negative (TTL 300 s)
-  │              │
-  │              └─► return Failure(reason)
-  │                     │
-  │                     ├─► MusicService maps to PlaybackException
-  │                     └─► only then skipOnError() (if configured)
+  │       └─► stream headers passed through to ExoPlayer (DefaultHttpDataSource)
   │
   ▼
-ExoPlayer.setDataSource(fresh Url)
+ExoPlayer.setDataSource(fresh URL)  — ReplayGain-lite normalization + gapless
   │
   ▼
-MediaPlayerControl → UI updates
+PlaybackController → shared UI state (track, currentArtworkUri, sleep-timer
+countdown) → mini-player / PlayerScreen / lock-screen metadata
+```
+
+## Data Flow — Download Pipeline (with live progress)
+
+```
+User picks a track → DownloadRepository.download(track)
+  │
+  ├─► resolve stream URL (same ResilientStreamResolver path; NOT persisted)
+  ├─► OkHttp streaming download to <file>.part, reporting live progress
+  │        (bytes / total → percentage, surfaced in DownloadsScreen)
+  ├─► on completion: rename <file>.part → final filename
+  └─► index entry written to the JSON download index
+```
+
+## Data Flow — Playlists & Queue Persistence
+
+```
+Queue tab / "Add to playlist"
+  │
+  ├─► QueueRepository        — queue order as JSON (metadata only, no URLs)
+  ├─► PlaylistRepository     — playlists as JSON files
+  │        · export/import via the clipboard (copy playlist JSON out, paste back in)
+  └─► DownloadRepository     — JSON index of downloaded files
+All JSON/prefs live under the app data dir; settings persist in
+SharedPreferences file com.cadence.app.prefs (key: AppSettings JSON).
 ```
 
 ## Data Flow — Generating a Recommendation
@@ -118,25 +189,20 @@ RankerRunner.rankingCandidates(candidates, history)
    Insert top-ranked track(s) into QueueRepository (metadata only; no URLs)
 ```
 
-## Customization Knobs (from `~/.config/cadence/config.yml`)
+## Customization Knobs (in-app Settings screen)
 
-Inspired by spotatui's configuration UX; defaults shown in brackets.
+Settings are opened from the top-bar gear (previously an unreachable dead screen) and are
+backed by the `AppSettings` data class, persisted as JSON in the `SharedPreferences` file
+`com.cadence.app.prefs` via `SettingsStore`. All knobs take effect at runtime without
+restarting the app; the theme switch applies live.
 
-| Key | Type | Default | Description |
-|---|---|---|---|
-| `streaming_bitrate` | string | `"medium"` | Audio quality tier (`low`, `medium`, `high`) |
-| `source` | string | `"youtube_music"` | `"youtube_music"` \| `"local_files"` \| `"mixed"` |
-| `cache_ttl_seconds` | int | `600` | Positive-cache TTL for resolved stream URLs |
-| `negative_cache_ttl_seconds` | int | `300` | Negative-cache TTL after a failed resolution |
-| `retry_count` | int | `1` | Number of credential-refresh retries per resolve attempt |
-| `dj_backend` | string | `"none"` | `"none"` \| `"spotatui_compatible"` |
-| `dj_batch_size` | int | `10` | Number of candidates scored per DJ inference pass |
-| `dj_history_period` | int | `3600` | Time window (seconds) for listening-history recall |
-| `playback_poll_seconds` | float | `0.5` | Interval between player-state polling ticks |
-| `theme` | object | `{fg: "#FFFFFF", bg: "#121212", accent: "#BB86FC"}` | Material 3 colour tokens |
-| `ranker_enabled` | bool | `true` | Toggle the on-device ranking pipeline |
-
-All knobs can be changed at runtime without restarting the service.
+| Group | Knobs | Notes |
+|---|---|---|
+| Model | temperature, novelty, freshness, diversity weights | fed to the ONNX ranker |
+| Playback & queue | queue behaviour, queue lookahead | shared via `PlaybackController` |
+| Streaming | stream-cache TTL, audio quality, wifi-only switch | TTL bounds the memory-only `StreamUrlCache` |
+| Player | sleep timer minutes, gapless switch, normalize switch, lyrics switch | sleep timer shows a live countdown in PlayerScreen |
+| Appearance | theme (System / Light / Dark) | live switching, persisted |
 
 ## How the Model Artifact Is Produced and Consumed
 
@@ -172,46 +238,71 @@ Both implement the common `StreamBackend` protocol (see `policy/resolver.py` for
 
 ## Persistence Rules
 
-The following rules are enforced by the data-access layer:
+The following rules are enforced by the data-access layer (JSON files + `SharedPreferences`,
+no Room):
 
-| Entity | Stored Fields | Never Stores |
+| Repository / store | Stored Fields | Never Stores |
 |---|---|---|
-| `FormatEntity` | itag, mime, bitrate, sample_rate, codec, `playbackUrl` (format metadata, NOT the downloadable media URL) | Playable media URL |
-| `PersistPlayerState` | current position ms, current index, shuffle flag | Any network resource |
-| `QueueRepository` | track IDs, titles, durations, artists | Stream URLs |
-| `StreamUrlCache` | video_id → `(url, expires_at)` in an in-memory LRU dict | Disk / DB writes |
+| `QueueRepository` | track IDs, titles, durations, artists (queue order as JSON) | Stream URLs |
+| `PlaylistRepository` | playlist names, track lists (JSON; export/import via clipboard) | Stream URLs |
+| `DownloadRepository` | JSON index: file names, track metadata, sizes | Resolved stream URLs |
+| `LyricsRepository` | fetched lyrics from LRCLIB | Any YouTube resource |
+| `ListeningHistory` | entries: `trackId`, `title`, `artist`, `timestamp` | Stream URLs |
+| `AppSettings` / `SettingsStore` | all knobs as JSON in `com.cadence.app.prefs` | Any network resource |
+| `StreamUrlCache` | `<id>` → `(url, expires_at)` in an in-memory LRU with TTL | Disk / DB writes — memory-only, never persisted |
 
-Rationale: persisting playable URLs would leak authenticated YouTube resources into the Room database, where they could be scraped or leaked via backups. The in-memory-only cache ensures URLs are ephemeral and automatically GC'd.
+Rationale: persisting playable URLs would leak authenticated YouTube resources into files
+that could be scraped or leaked via backups. The in-memory-only cache ensures URLs are
+ephemeral and automatically GC'd; every play re-resolves through the
+`ResilientStreamResolver`.
 
 ## Testing Strategy
 
 | Tier | Location | Framework | What Is Tested |
 |---|---|---|---|
-| Policy (reference implementation) | `policy/tests/test_resolver.py` | pytest (stdlib) | Exact behaviour of the resilience algorithm |
-| ML model | `ml/tests/test_ranker.py` | pytest | Shape checks, export round-trip, embedding consistency |
-| Android instrumentation | `android/app/src/androidTest/` *(not created in this dispatch)* | androidx.test | End-to-end playback flow on emulator/device |
-| Unit tests (future) | `android/app/src/test/` | JUnit 5 / MockK | Resolver class on host JVM with fakes |
-
-Note: Android unit/instrumentation tests require the full Android SDK toolchain. They cannot be run on this machine because the JDK 17 / Android SDK 35 toolchain is not installed. See "Build Prerequisites" below.
+| Policy (reference implementation) | `policy/tests/test_resolver.py` | pytest (stdlib) | Exact behaviour of the resilience algorithm (9 passed) |
+| ML model | `ml/tests/test_ranker.py` | pytest | Shape checks, export round-trip, embedding consistency (6 passed) |
+| Android unit tests | `android/app/src/test/` | JUnit | 48 unit tests: resolver, cache, queue, settings, repositories — all passing |
+| Device verification | `adb` + `uiautomator` / `dumpsys media_session` | manual, scripted | End-to-end playback, queue, playlists, downloads, lyrics, sleep timer, theme switching on a real device (2026-12-07, device 4009e4, LineageOS, no GMS) |
 
 ## Build Prerequisites (Android)
 
 The Android module compiles only with:
-- **JDK 17** (or later, per AGP 8.x requirements)
-- **Android SDK 35** (compileSdk / targetSdk)
-- `ANDROID_HOME` and `JAVA_HOME` correctly set
+- **JDK 17** (per AGP 8.x requirements)
+- **Android SDK 35** (compileSdk / targetSdk), build-tools 34/35
+- `JAVA_HOME` and `ANDROID_HOME` set for the invocation
 
-This machine does **not** have either of these available, so building the APK must be done on a development workstation or CI runner that provides them. The command from the project root is:
+The build loop below is **verified on this machine** (JDK 17 at `/usr/lib/jvm/java-17-openjdk`, SDK at `/opt/android-sdk`, Gradle 8.11.1 wrapper):
 
 ```bash
-./gradlew :app:assembleFossDebug
+cd android
+JAVA_HOME=/usr/lib/jvm/java-17-openjdk ANDROID_HOME=/opt/android-sdk \
+  ./gradlew :app:assembleDebug :app:testDebugUnitTest --no-daemon
 ```
 
 The generated debug APK lands at:
 
 ```
-android/app/build/outputs/apk/universalFoss/debug/app-universal-foss-debug.apk
+android/app/build/outputs/apk/debug/app-debug.apk
 ```
+
+Install on a connected phone with `adb install -r app/build/outputs/apk/debug/app-debug.apk`;
+`adb` lives in `/opt/android-sdk/platform-tools`.
+
+## Known Limitations
+
+Honest, current list — these are device-observed, not hypothetical:
+
+- **Downloads are large and slow** — full-file downloads are 100+ MB per track and take a
+  long time on slow networks; there is no smaller offline tier.
+- **Settings "Add song" operates on queued tracks** — the add-to-playlist flow in the
+  Settings screen acts on the current queue, not arbitrary search results.
+- **Volume normalization is best-effort** — ReplayGain-lite often finds no loudness
+  metadata in the stream, so normalization is inconsistent between tracks.
+- **The ranker model is trained on synthetic sessions** — its track vocabulary is capped at
+  64 IDs; recommendations are plausible but not personalized to real listening history.
+- **No account sign-in** — search/streaming are anonymous (WebView PoToken only), so
+  YouTube-side playlists/history are unavailable; the in-app Playlists tab is local.
 
 ## License & Source
 
