@@ -148,7 +148,7 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 
 ## Persistence rule
 
-**Never write a resolved stream URL to disk.** Room/JSON state holds metadata, queue order,
+**Never write a resolved stream URL to disk.** JSON/prefs state holds metadata, queue order,
 playback position and listening history only. Stream URLs are cached in memory with a TTL and
 are always re-resolved at playback time. This is deliberate, based on the Meld investigation.
 
