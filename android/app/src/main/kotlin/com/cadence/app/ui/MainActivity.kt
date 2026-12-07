@@ -138,7 +138,13 @@ private fun CadenceScaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { paddingValues ->
         Column(modifier = Modifier.fillMaxSize().padding(paddingValues)) {
-            if (controller.connected && controller.currentTitle != null) {
+            // On a short landscape screen the search field + type filters already
+            // fill the viewport; hide the mini-player on that tab so results can
+            // still be shown (playback stays available from the other tabs).
+            val screenHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+            val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+            val compactSearch = selectedTab == 2 && screenWidth > screenHeight
+            if (controller.connected && controller.currentTitle != null && !compactSearch) {
                 MiniPlayerRow(controller = controller, onOpenPlayer = { showPlayer = true })
             }
             when (selectedTab) {

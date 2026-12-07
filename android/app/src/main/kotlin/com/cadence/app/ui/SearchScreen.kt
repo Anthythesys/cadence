@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
@@ -70,6 +71,8 @@ fun SearchScreen(
     var notice by remember { mutableStateOf<String?>(null) }
     /** Bumped by the Search button so a search can be re-run on demand. */
     var searchTrigger by remember { mutableIntStateOf(0) }
+    /** Filter selected by the type chips. */
+    var selectedFilter by remember { mutableStateOf("All") }
     // Track in-flight downloads: hitId -> progress (0.0f to 1.0f)
     var downloadProgress by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
     val scope = rememberCoroutineScope()
@@ -199,33 +202,53 @@ fun SearchScreen(
         }
     }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+    // Fixed header: the search field and type filters stay visible even in
+    // landscape, where the list viewport is only ~130dp tall.
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text("Search songs or artists") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                modifier = Modifier.weight(1f),
+                singleLine = true
+            )
+            Button(
+                onClick = { manualSearchTrigger() },
+                enabled = query.isNotBlank() && !searching
             ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = { Text("Search songs or artists") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true
-                )
-                Button(
-                    onClick = { manualSearchTrigger() },
-                    enabled = query.isNotBlank() && !searching
-                ) {
-                    Text("Search")
-                }
+                Text("Search")
             }
         }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("All", "Songs", "Videos", "Playlists").forEach { label ->
+                FilterChip(
+                    selected = selectedFilter == label,
+                    onClick = { selectedFilter = label },
+                    label = { Text(label) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
 
         val currentHits = hits
 
@@ -253,6 +276,7 @@ fun SearchScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+
 
             if (searching) {
                 item {
@@ -299,73 +323,99 @@ fun SearchScreen(
                 val albums = currentHits.filter { it.type == "Album" }
                 val others = currentHits.filter { it.type !in listOf("Song", "Video", "Playlist", "Album") }
 
-                fun sectionHeader(label: String) = item {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                // Apply filter if not "All"
+                val filteredHits = if (selectedFilter == "All") currentHits else {
+                    when (selectedFilter) {
+                        "Songs" -> songs
+                        "Videos" -> videos
+                        "Playlists" -> playlists
+                        else -> emptyList()
+                    }
                 }
 
-                if (songs.isNotEmpty()) {
-                    sectionHeader("Songs")
-                    for (hit in songs) {
-                        item {
-                            SearchHitCard(
-                                hit = hit,
-                                progress = downloadProgress[hit.id],
-                                onAdd = { addToQueue(hit) },
-                                onPlay = { playHit(hit) },
-                                onDownload = { downloadHit(hit) }
-                            )
+                // Only show section headers when showing all results
+                if (selectedFilter == "All") {
+                    fun sectionHeader(label: String) = item {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (songs.isNotEmpty()) {
+                        sectionHeader("Songs")
+                        for (hit in songs) {
+                            item {
+                                SearchHitCard(
+                                    hit = hit,
+                                    progress = downloadProgress[hit.id],
+                                    onAdd = { addToQueue(hit) },
+                                    onPlay = { playHit(hit) },
+                                    onDownload = { downloadHit(hit) }
+                                )
+                            }
                         }
                     }
-                }
-                if (videos.isNotEmpty()) {
-                    sectionHeader("Videos")
-                    for (hit in videos) {
-                        item {
-                            SearchHitCard(
-                                hit = hit,
-                                progress = downloadProgress[hit.id],
-                                onAdd = { addToQueue(hit) },
-                                onPlay = { playHit(hit) },
-                                onDownload = { downloadHit(hit) }
-                            )
+                    if (videos.isNotEmpty()) {
+                        sectionHeader("Videos")
+                        for (hit in videos) {
+                            item {
+                                SearchHitCard(
+                                    hit = hit,
+                                    progress = downloadProgress[hit.id],
+                                    onAdd = { addToQueue(hit) },
+                                    onPlay = { playHit(hit) },
+                                    onDownload = { downloadHit(hit) }
+                                )
+                            }
                         }
                     }
-                }
-                if (playlists.isNotEmpty()) {
-                    sectionHeader("Playlists")
-                    for (hit in playlists) {
-                        item {
-                            SearchHitCard(
-                                hit = hit,
-                                progress = downloadProgress[hit.id],
-                                onAdd = { addToQueue(hit) },
-                                onPlay = { playHit(hit) },
-                                onDownload = { downloadHit(hit) }
-                            )
+                    if (playlists.isNotEmpty()) {
+                        sectionHeader("Playlists")
+                        for (hit in playlists) {
+                            item {
+                                SearchHitCard(
+                                    hit = hit,
+                                    progress = downloadProgress[hit.id],
+                                    onAdd = { addToQueue(hit) },
+                                    onPlay = { playHit(hit) },
+                                    onDownload = { downloadHit(hit) }
+                                )
+                            }
                         }
                     }
-                }
-                if (albums.isNotEmpty()) {
-                    sectionHeader("Albums")
-                    for (hit in albums) {
-                        item {
-                            SearchHitCard(
-                                hit = hit,
-                                progress = downloadProgress[hit.id],
-                                onAdd = { addToQueue(hit) },
-                                onPlay = { playHit(hit) },
-                                onDownload = { downloadHit(hit) }
-                            )
+                    if (albums.isNotEmpty()) {
+                        sectionHeader("Albums")
+                        for (hit in albums) {
+                            item {
+                                SearchHitCard(
+                                    hit = hit,
+                                    progress = downloadProgress[hit.id],
+                                    onAdd = { addToQueue(hit) },
+                                    onPlay = { playHit(hit) },
+                                    onDownload = { downloadHit(hit) }
+                                )
+                            }
                         }
                     }
-                }
-                if (others.isNotEmpty()) {
-                    sectionHeader("Others")
-                    for (hit in others) {
+                    if (others.isNotEmpty()) {
+                        sectionHeader("Others")
+                        for (hit in others) {
+                            item {
+                                SearchHitCard(
+                                    hit = hit,
+                                    progress = downloadProgress[hit.id],
+                                    onAdd = { addToQueue(hit) },
+                                    onPlay = { playHit(hit) },
+                                    onDownload = { downloadHit(hit) }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Show filtered results without section headers
+                    for (hit in filteredHits) {
                         item {
                             SearchHitCard(
                                 hit = hit,
@@ -378,6 +428,7 @@ fun SearchScreen(
                     }
                 }
             }
+        }
     }
 }
 
@@ -410,31 +461,40 @@ private fun SearchHitCard(
             )
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onAdd) {
-                    Icon(
-                        Icons.Default.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                if (hit.type == "Playlist") {
+                    // Playlist badge: no play/download buttons yet (tapping doesn't play the playlist)
+                    Text(
+                        text = "Playlist",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
                     )
-                    Spacer(Modifier.size(6.dp))
-                    Text("Add")
-                }
-                OutlinedButton(onClick = onPlay) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.size(6.dp))
-                    Text("Play")
-                }
-                OutlinedButton(
-                    onClick = onDownload,
-                    enabled = !isDownloading
-                ) {
-                    Icon(Icons.Default.ShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(percentText)
+                } else {
+                    OutlinedButton(onClick = onAdd) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("Add")
+                    }
+                    OutlinedButton(onClick = onPlay) {
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("Play")
+                    }
+                    OutlinedButton(
+                        onClick = onDownload,
+                        enabled = !isDownloading
+                    ) {
+                        Icon(Icons.Default.ShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text(percentText)
+                    }
                 }
             }
         }

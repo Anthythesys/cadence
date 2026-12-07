@@ -14,6 +14,98 @@ class SearchParserTest {
 
     private fun json(text: String) = Json { ignoreUnknownKeys = true }.parseToJsonElement(text).jsonObject
 
+    /** Verify that playlistId extractor finds browseId/playlistId fields without a videoId. */
+    @Test
+    fun playlistId_extracts_browseId_from_navigationEndpoint_browseEndpoint_browseId() {
+        val playlist = """
+        {
+          "navigationEndpoint": {
+            "browseEndpoint": {
+              "browseId": "PL_rO1-7Ml9F7kK3zN8mX7y5W"
+            }
+          },
+          "flexColumns": [
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Chill Mix"}]}}},
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Playlist • Chill Vibes"}]}}}
+          ]
+        }
+        """.trimIndent()
+        val hit = YouTubeSearch.toHit(json(playlist))
+        assertEquals("PL_rO1-7Ml9F7kK3zN8mX7y5W", hit?.id)
+        assertEquals("Playlist", hit?.type)
+    }
+
+    @Test
+    fun playlistId_extracts_playlistId_from_renderer_field() {
+        val playlist = """
+        {
+          "playlistId": "UU8pX7kK3zN8mX7y5W",
+          "flexColumns": [
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Lofi Beats"}]}}},
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Playlist • Lofi Girl"}]}}}
+          ]
+        }
+        """.trimIndent()
+        val hit = YouTubeSearch.toHit(json(playlist))
+        assertEquals("UU8pX7kK3zN8mX7y5W", hit?.id)
+        assertEquals("Playlist", hit?.type)
+    }
+
+    @Test
+    fun playlistId_extracts_long_browseId() {
+        val playlist = """
+        {
+          "navigationEndpoint": {
+            "browseEndpoint": {
+              "browseId": "VLRwO1-7Ml9F7kK3zN8mX7y5W0a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z"
+            }
+          },
+          "flexColumns": [
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Deep Focus"}]}}},
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Playlist • Focus"}]}}}
+          ]
+        }
+        """.trimIndent()
+        val hit = YouTubeSearch.toHit(json(playlist))
+        assertEquals("VLRwO1-7Ml9F7kK3zN8mX7y5W0a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z", hit?.id)
+        assertEquals("Playlist", hit?.type)
+    }
+
+    @Test
+    fun playlistId_returns_null_when_neither_browseId_nor_playlistId_is_valid() {
+        val invalid = """
+        {
+          "flexColumns": [
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Invalid"}]}}},
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "No ID"}]}}}
+          ]
+        }
+        """.trimIndent()
+        assertTrue(YouTubeSearch.toHit(json(invalid)) == null)
+    }
+
+    @Test
+    fun videoId_takes_precedence_over_playlistId() {
+        val mixed = """
+        {
+          "playlistId": "UU8pX7kK3zN8mX7y5W",
+          "playlistItemData": {"videoId": "aaaaaaaaaaa"},
+          "navigationEndpoint": {
+            "browseEndpoint": {
+              "browseId": "PL_rO1-7Ml9F7kK3zN8mX7y5W"
+            }
+          },
+          "flexColumns": [
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Video with Playlist ID"}]}}},
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Artist"}]}}}
+          ]
+        }
+        """.trimIndent()
+        val hit = YouTubeSearch.toHit(json(mixed))
+        assertEquals("aaaaaaaaaaa", hit?.id)
+        assertEquals("Song", hit?.type)
+    }
+
     /** Two rows under the real `tabbedSearchResultsRenderer` nesting. */
     private val fixture = """
     {

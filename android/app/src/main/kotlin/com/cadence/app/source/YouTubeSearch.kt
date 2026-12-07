@@ -23,8 +23,9 @@ import kotlinx.serialization.json.contentOrNull
  * A single YouTube Music search result.
  *
  * @param id           11-character YouTube video id, as consumed by [com.cadence.app.playback.StreamBackend.resolve].
- * @param title        Track title.
- * @param artist       Best-effort artist name (album / suffix runs are stripped).
+ *                      For playlists, this is the playlist browseId (e.g., "PL...", "UU...", "OL...", or a long browseId).
+ * @param title        Track title or playlist name.
+ * @param artist       Best-effort artist name (album / suffix runs are stripped) or playlist owner.
  * @param thumbnailUrl Best-effort thumbnail URL (largest rendition) or null when absent.
  * @param type         Result type: "Song", "Video", "Playlist", or "Album".
  */
@@ -219,7 +220,8 @@ class YouTubeSearch(
 
         /** Map one `musicResponsiveListItemRenderer` to a [SearchHit], or null if unusable. */
         internal fun toHit(renderer: JsonObject): SearchHit? {
-            val id = videoId(renderer) ?: return null
+            val id = videoId(renderer) ?: playlistId(renderer)
+            if (id == null) return null
             val columns = (renderer["flexColumns"] as? JsonArray).orEmpty()
             val title = columnText(columns.getOrNull(0))
             if (title.isBlank()) return null
@@ -267,6 +269,36 @@ class YouTubeSearch(
                 }
             }
             return null
+        }
+
+        /**
+         * Extract playlist ID from browseId or playlistId fields.
+         * YouTube playlist browse IDs start with: PL, UU, LL, OL, or are long browse IDs.
+         */
+        private fun playlistId(renderer: JsonObject): String? {
+            // Check navigationEndpoint.browseEndpoint.browseId
+            val endpoint = renderer["navigationEndpoint"] as? JsonObject
+            val browseEndpoint = endpoint?.get("browseEndpoint") as? JsonObject
+            val browseId = browseEndpoint?.string("browseId")
+            if (isValidPlaylistId(browseId)) return browseId
+
+            // Check playlistId field
+            val playlistId = renderer["playlistId"] as? JsonPrimitive
+            if (playlistId != null) {
+                val id = playlistId.contentOrNull
+                if (isValidPlaylistId(id)) return id
+            }
+
+            return null
+        }
+
+        private fun isValidPlaylistId(id: String?): Boolean {
+            if (id == null) return false
+            // Standard playlist prefixes
+            val prefixes = listOf("PL", "UU", "LL", "OL")
+            if (prefixes.any { id.startsWith(it) }) return true
+            // Long browse IDs (typically 34+ characters)
+            return id.length >= 34
         }
 
         private fun endpointVideoId(endpoint: JsonObject?): String? {
