@@ -227,8 +227,10 @@ fun PlaylistsScreen(
                     }
                 }
 
-        item {
-                // New playlist dialog
+    }
+
+    // Dialogs live OUTSIDE the LazyColumn: an item is only composed while it is
+    // on-screen, so dialogs placed in an off-screen item never render at all.
                 if (showNewPlaylistDialog) {
                     NewPlaylistDialog(
                         name = newPlaylistName,
@@ -280,8 +282,6 @@ fun PlaylistsScreen(
                         onDismiss = { confirmDeletePlaylist = null }
                     )
                 }
-        }
-    }
 }
 
 /** One playlist card in the list. */

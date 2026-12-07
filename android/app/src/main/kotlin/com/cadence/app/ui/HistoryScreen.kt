@@ -171,7 +171,7 @@ private fun HistoryCard(entry: ListeningHistory.Entry) {
             }
             Spacer(Modifier.size(12.dp))
             Text(
-                text = "History",
+                text = "Played",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary
             )
