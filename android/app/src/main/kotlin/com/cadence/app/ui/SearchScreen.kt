@@ -20,10 +20,12 @@ import androidx.compose.material.icons.filled.ShoppingCart
 import com.cadence.app.source.SearchHit
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.Button
@@ -73,6 +75,11 @@ fun SearchScreen(
     var searchTrigger by remember { mutableIntStateOf(0) }
     /** Filter selected by the type chips. */
     var selectedFilter by remember { mutableStateOf("All") }
+    // Playlist browsing sheet
+    var openPlaylistHit by remember { mutableStateOf<SearchHit?>(null) }
+    var playlistTracks by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
+    var playlistLoading by remember { mutableStateOf(false) }
+    var playlistError by remember { mutableStateOf<String?>(null) }
     // Track in-flight downloads: hitId -> progress (0.0f to 1.0f)
     var downloadProgress by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
     val scope = rememberCoroutineScope()
@@ -128,6 +135,19 @@ fun SearchScreen(
         }
     }
 
+    /** Build a playable MediaItem from a hit (shared by every play path). */
+    fun mediaItemFor(hit: SearchHit): MediaItem {
+        val metadataBuilder = MediaMetadata.Builder()
+            .setTitle(hit.title)
+            .setArtist(hit.artist)
+        hit.thumbnailUrl?.let { url -> metadataBuilder.setArtworkUri(Uri.parse(url)) }
+        return MediaItem.Builder()
+            .setUri(android.net.Uri.parse("app://${hit.id}"))
+            .setMediaId(hit.id)
+            .setMediaMetadata(metadataBuilder.build())
+            .build()
+    }
+
     fun playHit(hit: SearchHit) {
         keyboardController?.hide()
         scope.launch {
@@ -136,23 +156,51 @@ fun SearchScreen(
             }
             val controller = controller // PlaybackController reference
             if (controller.connected) {
-                val metadataBuilder = MediaMetadata.Builder()
-                    .setTitle(hit.title)
-                    .setArtist(hit.artist)
-                hit.thumbnailUrl?.let { url ->
-                    metadataBuilder.setArtworkUri(Uri.parse(url))
-                }
-                val item = MediaItem.Builder()
-                    .setUri(android.net.Uri.parse("app://${hit.id}"))
-                    .setMediaId(hit.id)
-                    .setMediaMetadata(metadataBuilder.build())
-                    .build()
-                controller.controller?.setMediaItems(listOf(item))
+                controller.controller?.setMediaItems(listOf(mediaItemFor(hit)))
                 controller.controller?.prepare()
                 controller.controller?.play()
                 notice = "Now playing \"${hit.title}\""
             } else {
                 notice = "Player not connected — added to queue only"
+            }
+        }
+    }
+
+    /** Queue several hits at once and start the first one. */
+    fun playHits(allHits: List<SearchHit>) {
+        if (allHits.isEmpty()) return
+        keyboardController?.hide()
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { allHits.forEach { appendHitToQueue(app, it) } }
+            }
+            if (controller.connected) {
+                controller.controller?.setMediaItems(allHits.map { mediaItemFor(it) })
+                controller.controller?.prepare()
+                controller.controller?.play()
+                notice = "Now playing \"${allHits.first().title}\""
+            } else {
+                notice = "Player not connected — added to queue only"
+            }
+        }
+    }
+
+    /** Open a playlist sheet: browse its tracks with InnerTube. */
+    fun openPlaylist(hit: SearchHit) {
+        openPlaylistHit = hit
+        playlistTracks = emptyList()
+        playlistError = null
+        playlistLoading = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { app.youtubeSearch.browsePlaylist(hit.id) }
+            }
+            playlistLoading = false
+            result.onSuccess { tracks ->
+                playlistTracks = tracks
+                if (tracks.isEmpty()) playlistError = "No tracks found"
+            }.onFailure { error ->
+                playlistError = error.message?.ifEmpty { "Couldn't load playlist" } ?: "Couldn't load playlist"
             }
         }
     }
@@ -352,7 +400,8 @@ fun SearchScreen(
                                     progress = downloadProgress[hit.id],
                                     onAdd = { addToQueue(hit) },
                                     onPlay = { playHit(hit) },
-                                    onDownload = { downloadHit(hit) }
+                                    onDownload = { downloadHit(hit) },
+                                    onOpenPlaylist = { openPlaylist(hit) }
                                 )
                             }
                         }
@@ -366,7 +415,8 @@ fun SearchScreen(
                                     progress = downloadProgress[hit.id],
                                     onAdd = { addToQueue(hit) },
                                     onPlay = { playHit(hit) },
-                                    onDownload = { downloadHit(hit) }
+                                    onDownload = { downloadHit(hit) },
+                                    onOpenPlaylist = { openPlaylist(hit) }
                                 )
                             }
                         }
@@ -380,7 +430,8 @@ fun SearchScreen(
                                     progress = downloadProgress[hit.id],
                                     onAdd = { addToQueue(hit) },
                                     onPlay = { playHit(hit) },
-                                    onDownload = { downloadHit(hit) }
+                                    onDownload = { downloadHit(hit) },
+                                    onOpenPlaylist = { openPlaylist(hit) }
                                 )
                             }
                         }
@@ -394,7 +445,8 @@ fun SearchScreen(
                                     progress = downloadProgress[hit.id],
                                     onAdd = { addToQueue(hit) },
                                     onPlay = { playHit(hit) },
-                                    onDownload = { downloadHit(hit) }
+                                    onDownload = { downloadHit(hit) },
+                                    onOpenPlaylist = { openPlaylist(hit) }
                                 )
                             }
                         }
@@ -408,7 +460,8 @@ fun SearchScreen(
                                     progress = downloadProgress[hit.id],
                                     onAdd = { addToQueue(hit) },
                                     onPlay = { playHit(hit) },
-                                    onDownload = { downloadHit(hit) }
+                                    onDownload = { downloadHit(hit) },
+                                    onOpenPlaylist = { openPlaylist(hit) }
                                 )
                             }
                         }
@@ -422,13 +475,55 @@ fun SearchScreen(
                                 progress = downloadProgress[hit.id],
                                 onAdd = { addToQueue(hit) },
                                 onPlay = { playHit(hit) },
-                                onDownload = { downloadHit(hit) }
+                                onDownload = { downloadHit(hit) },
+                                onOpenPlaylist = { openPlaylist(hit) }
                             )
                         }
                     }
                 }
             }
         }
+    }
+
+    // Playlist contents sheet
+    val sheetHit = openPlaylistHit
+    if (sheetHit != null) {
+        AlertDialog(
+            onDismissRequest = { openPlaylistHit = null },
+            title = { Text(sheetHit.title) },
+            text = {
+                when {
+                    playlistLoading -> Text("Loading tracks…")
+                    playlistError != null -> Text(playlistError!!)
+                    else -> LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                        item {
+                            TextButton(onClick = { playHits(playlistTracks); openPlaylistHit = null }) {
+                                Text("Play all")
+                            }
+                        }
+                        playlistTracks.forEach { track ->
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(track.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(track.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    TextButton(onClick = { playHit(track); openPlaylistHit = null }) {
+                                        Text("Play")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { openPlaylistHit = null }) { Text("Close") }
+            }
+        )
     }
 }
 
@@ -439,11 +534,15 @@ private fun SearchHitCard(
     progress: Float? = null,
     onAdd: () -> Unit,
     onPlay: () -> Unit,
-    onDownload: () -> Unit
+    onDownload: () -> Unit,
+    onOpenPlaylist: (SearchHit) -> Unit = {}
 ) {
     val isDownloading = progress != null
     val percentText = if (isDownloading) "${(progress * 100).toInt()}%" else "Download"
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = { if (hit.type == "Playlist") onOpenPlaylist(hit) }
+    ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = hit.title,
@@ -462,7 +561,7 @@ private fun SearchHitCard(
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (hit.type == "Playlist") {
-                    // Playlist badge: no play/download buttons yet (tapping doesn't play the playlist)
+                    // Playlist card: tap opens its track list (no direct play/download actions)
                     Text(
                         text = "Playlist",
                         style = MaterialTheme.typography.labelMedium,

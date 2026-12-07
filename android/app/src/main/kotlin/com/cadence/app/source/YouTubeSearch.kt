@@ -77,6 +77,32 @@ class YouTubeSearch(
         }
     }
 
+    /**
+     * Browse a YouTube Music playlist and return its tracks.
+     *
+     * Uses the anonymous WEB_REMIX client, so no account cookies are attached.
+     * Returns an empty list on *any* transport or parse failure; only coroutine
+     * cancellation is rethrown.
+     */
+    suspend fun browsePlaylist(playlistId: String): List<SearchHit> {
+        if (playlistId.isBlank()) return emptyList()
+        return withContext(Dispatchers.IO) {
+            try {
+                val response: HttpResponse =
+                    innerTube.browse(
+                        client = YouTubeClient.WEB_REMIX,
+                        browseId = playlistId,
+                        setLogin = false
+                    )
+                parsePlaylistResponse(response.bodyAsText())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                emptyList()
+            }
+        }
+    }
+
     /** Releases library-owned coroutine work, and the [HttpClient] when we own it. */
     fun close() {
         runCatching { innerTube.close() }
@@ -119,6 +145,49 @@ class YouTubeSearch(
             } catch (e: Throwable) {
                 emptyList()
             }
+
+        /**
+         * Parse an InnerTube playlist-browse payload from raw JSON text.
+         *
+         * The payload holds the playlist tracks as `musicResponsiveListItemRenderer`
+         * nodes, usually inside a `musicPlaylistShelfRenderer`. The shelf is scanned
+         * first; a generic recursive scan is the fallback for layouts we have not seen.
+         *
+         * Never throws: malformed input yields an empty list.
+         */
+        internal fun parsePlaylistResponse(text: String): List<SearchHit> =
+            try {
+                val root = json.parseToJsonElement(text) as? JsonObject ?: return emptyList()
+                val renderers = ArrayList<JsonObject>()
+                val shelf = findPlaylistShelf(root)
+                if (shelf != null) collectItemRenderers(shelf, renderers, depth = 0)
+                if (renderers.isEmpty()) collectItemRenderers(root, renderers, depth = 0)
+                dedupe(renderers)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                emptyList()
+            }
+
+        /** Depth-bounded search for a `musicPlaylistShelfRenderer` node. */
+        private fun findPlaylistShelf(node: JsonElement, depth: Int = 0): JsonObject? {
+            if (depth > MAX_DEPTH) return null
+            when (node) {
+                is JsonObject -> {
+                    (node["musicPlaylistShelfRenderer"] as? JsonObject)?.let { return it }
+                    for ((_, value) in node) {
+                        findPlaylistShelf(value, depth + 1)?.let { return it }
+                    }
+                }
+
+                is JsonArray -> for (item in node) {
+                    findPlaylistShelf(item, depth + 1)?.let { return it }
+                }
+
+                else -> Unit
+            }
+            return null
+        }
 
         /**
          * Extract songs from an already-parsed search response.
