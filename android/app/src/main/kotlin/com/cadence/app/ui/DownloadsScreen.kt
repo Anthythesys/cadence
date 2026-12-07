@@ -80,38 +80,38 @@ fun DownloadsScreen(
         loading = false
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Downloads") }
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        item {
+            // Compact title row: a nested TopAppBar (on top of the app-level bar,
+            // mini-player and nav) left no vertical room for content in landscape.
+            Text(
+                text = "Downloads",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.padding(top = 16.dp)
             )
-        },
-        content = { paddingValues ->
+        }
+
+        if (loading) {
+            item { Text("Loading downloads…") }
+        } else if (downloads.isEmpty()) {
+            item {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(paddingValues)
-                    .padding(horizontal = 16.dp)
+                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (loading) {
-                    Text("Loading downloads…")
-                } else if (downloads.isEmpty()) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(48.dp))
-                        Spacer(Modifier.height(12.dp))
-                        Text("No downloaded tracks")
-                        Spacer(Modifier.height(4.dp))
-                        Text("Download songs from search or playlists to listen offline")
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(48.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("No downloaded tracks")
+                Spacer(Modifier.height(4.dp))
+                Text("Download songs from search or playlists to listen offline")
+            }
+            }
+        } else {
                         downloads.forEach { song ->
                             item {
                                 DownloadedSongCard(
@@ -154,20 +154,19 @@ fun DownloadsScreen(
                                 )
                             }
                         }
-                    }
                 }
 
-                deleteError?.let { message ->
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                }
+        deleteError?.let { message ->
+            item {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
             }
         }
-    )
+    }
 }
 
 /** One downloaded song card. */

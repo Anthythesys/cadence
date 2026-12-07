@@ -103,6 +103,7 @@ private fun CadenceScaffold(
     val context = LocalContext.current
     val controller = remember { PlaybackController() }
     var showPlayer by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         controller.connect(context)
@@ -117,7 +118,7 @@ private fun CadenceScaffold(
                     IconButton(onClick = { refreshSignal++; selectedTab = 0 }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh recommendations")
                     }
-                    IconButton(onClick = { selectedTab = 5 }) {
+                    IconButton(onClick = { showSettings = true }) {
                         Icon(Icons.Default.Settings, contentDescription = "Open settings")
                     }
                 }
@@ -152,6 +153,15 @@ private fun CadenceScaffold(
 
     if (showPlayer) {
         PlayerScreen(app = app, controller = controller, onClose = { showPlayer = false })
+    }
+
+    if (showSettings) {
+        SettingsScreen(
+            app = app,
+            snackbarHostState = snackbarHostState,
+            onThemeModeChange = onThemeModeChange,
+            onClose = { showSettings = false }
+        )
     }
 }
 

@@ -26,6 +26,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import android.net.Uri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -79,6 +82,7 @@ fun LibraryScreen(
     var scanTrigger by remember { mutableIntStateOf(0) }
     var scanAfterPermission by remember { mutableStateOf(false) }
     var clearTrigger by remember { mutableIntStateOf(0) }
+    var removeTrigger by remember { mutableStateOf<QueuedSong?>(null) }
     val downloadRepository: DownloadRepository = app.downloadRepository
     val playlistRepository: PlaylistRepository = app.playlistRepository
 
@@ -130,6 +134,20 @@ fun LibraryScreen(
         }
         songs = emptyList()
         scanMessage = "Queue cleared."
+    }
+
+    // Remove one queued track (from the card's remove action)
+    LaunchedEffect(removeTrigger) {
+        val target = removeTrigger ?: return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            runCatching {
+                app.queueRepository.load()
+            }.getOrNull()?.let { (state, list) ->
+                app.queueRepository.save(state, list.filterNot { it.id == target.id })
+            }
+        }
+        songs = songs.filterNot { it.id == target.id }
+        removeTrigger = null
     }
 
     LazyColumn(
@@ -244,7 +262,9 @@ fun LibraryScreen(
                         downloadRepository = downloadRepository,
                         playlistRepository = playlistRepository,
                         controller = controller,
-                        onAddToPlaylist = { addSongToPlaylist = it }
+                        onAddToPlaylist = { addSongToPlaylist = it },
+                        onPlay = { queued -> playQueuedSong(queued, controller) },
+                        onRemove = { queued -> removeTrigger = queued }
                     )
                 }
             }
@@ -308,6 +328,32 @@ fun LibraryScreen(
     }
 }
 
+/** Play a queued song through the shared player (local file if present, else `app://`). */
+private fun playQueuedSong(
+    song: QueuedSong,
+    controller: PlaybackController?
+) {
+    val mediaController = controller?.controller ?: return
+    val uri = if (!song.localUri.isNullOrBlank()) {
+        android.net.Uri.fromFile(java.io.File(song.localUri!!))
+    } else {
+        android.net.Uri.parse("app://${song.id}")
+    }
+    val item = MediaItem.Builder()
+        .setUri(uri)
+        .setMediaId(song.id)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(song.title)
+                .setArtist(song.artist)
+                .build()
+        )
+        .build()
+    mediaController.setMediaItems(listOf(item))
+    mediaController.prepare()
+    mediaController.play()
+}
+
 /** Queued song card with offline badge from downloadRepository and Add to playlist action. */
 @Composable
 private fun QueuedSongCard(
@@ -315,7 +361,9 @@ private fun QueuedSongCard(
     downloadRepository: DownloadRepository,
     playlistRepository: PlaylistRepository,
     controller: PlaybackController?,
-    onAddToPlaylist: (QueuedSong) -> Unit
+    onAddToPlaylist: (QueuedSong) -> Unit,
+    onPlay: (QueuedSong) -> Unit = {},
+    onRemove: (QueuedSong) -> Unit = {}
 ) {
     val offline = song.needsResolution
     val downloaded = downloadRepository.isDownloaded(song.id)
@@ -374,24 +422,16 @@ private fun QueuedSongCard(
             }
             Spacer(Modifier.size(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                IconButton(onClick = {
-                    // Open full player if connected
-                    if (controller?.connected == true) {
-                        // Could open player, but here we just note
-                    }
-                }) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                // Play this queued track (was a dead no-op button).
+                IconButton(onClick = { onPlay(song) }) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = "Play", modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = { onAddToPlaylist(song) }) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Add, contentDescription = "Add to playlist", modifier = Modifier.size(18.dp))
                 }
-                if (downloaded) {
-                    IconButton(onClick = {
-                        // Delete downloaded song? Not applicable here; this is a queued song.
-                        // Could show remove from queue action
-                    }) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
+                // Remove from the queue (was a dead no-op button).
+                IconButton(onClick = { onRemove(song) }) {
+                    Icon(Icons.Default.Delete, contentDescription = "Remove from queue", modifier = Modifier.size(18.dp))
                 }
             }
         }
