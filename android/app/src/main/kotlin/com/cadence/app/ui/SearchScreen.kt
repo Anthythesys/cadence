@@ -68,17 +68,19 @@ fun SearchScreen(
     var hits by remember { mutableStateOf<List<SearchHit>?>(null) }
     var searchError by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    /** Bumped by the Search button so a search can be re-run on demand. */
+    var searchTrigger by remember { mutableIntStateOf(0) }
     // Track in-flight downloads: hitId -> progress (0.0f to 1.0f)
     var downloadProgress by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    // Auto-search with debounce: LaunchedEffect on query, delay 350ms, auto-search when length >= 2
-    LaunchedEffect(query) {
+    // Auto-search with debounce: LaunchedEffect on query, delay 350ms, auto-search when length >= 2.
+    // A new query (or a manual trigger) cancels the previous search automatically — never skip it,
+    // otherwise typing more characters while a search is in flight leaves stale results.
+    LaunchedEffect(query, searchTrigger) {
         if (query.isBlank() || query.length < 2) return@LaunchedEffect
         delay(350L)
-        // If already searching with same query, skip
-        if (searching) return@LaunchedEffect
         searching = true
         searchError = null
         val result = withContext(Dispatchers.IO) {
@@ -97,10 +99,9 @@ fun SearchScreen(
         }
     }
 
-    // Manual search trigger (for backward compat) — auto-search is driven by the
-    // LaunchedEffect(query) above, so the Search button only needs the query state.
+    // Manual Search button: re-run the debounced search for the current query.
     fun manualSearchTrigger() {
-        // No-op: LaunchedEffect(query) already triggers the debounced search.
+        searchTrigger++
     }
 
     // Auto-dismiss transient notice
