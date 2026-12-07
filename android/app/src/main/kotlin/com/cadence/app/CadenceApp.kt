@@ -15,6 +15,7 @@ import com.cadence.app.recommend.ListeningHistory
 import com.cadence.app.recommend.RankerRunner
 import com.cadence.app.source.YouTubeMusicBackend
 import com.cadence.app.source.YouTubeSearch
+import com.cadence.app.source.spotify.SpotifyApi
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -42,6 +43,8 @@ class CadenceApp : Application() {
     // which happens after the constructor. The context enables the WebView PoToken
     // provider (WEB_BOTGUARD); without it the extractor has no tokens at all.
     private val backend by lazy { YouTubeMusicBackend(applicationContext) }
+    // Spotify API client for reading liked tracks and playlists
+    private val spotifyClient by lazy { SpotifyApi() }
 
     // --- Singletons, lazily initialised once at startup ---
     val settingsStore: SettingsStore by lazy { SettingsStore }
@@ -78,4 +81,5 @@ class CadenceApp : Application() {
             throw IllegalStateException("ranker.onnx not found in assets — cannot start without model", e)
         }
     }
+    val spotifyApi: SpotifyApi by lazy { spotifyClient }
 }
