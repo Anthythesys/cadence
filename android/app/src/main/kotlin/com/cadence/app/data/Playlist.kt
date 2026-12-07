@@ -11,6 +11,8 @@ import kotlinx.serialization.Serializable
  * @param thumbnailUrl Optional thumbnail URL (best effort; may be null for older data).
  * @param durationMs   Duration in milliseconds, 0 when unknown.
  * @param localUri     Non-null for local-only tracks; null for online tracks.
+ * @param genre        Optional genre tag (e.g., "Rock", "Pop", from Spotify).
+ * @param source        Source identifier: "youtube" for YouTube tracks, "spotify" for Spotify tracks.
  */
 @Serializable
 data class PlaylistSong(
@@ -19,7 +21,9 @@ data class PlaylistSong(
     val artist: String,
     val thumbnailUrl: String? = null,
     val durationMs: Int = 0,
-    val localUri: String? = null
+    val localUri: String? = null,
+    val genre: String? = null,
+    val source: String = "youtube"
 )
 
 /**

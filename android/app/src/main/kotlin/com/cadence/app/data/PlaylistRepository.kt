@@ -55,6 +55,22 @@ class PlaylistRepository(
         return playlist
     }
 
+    /** Import a list of Spotify tracks into a new playlist. */
+    fun importSpotify(name: String, tracks: List<PlaylistSong>, coverUrl: String? = null): Playlist {
+        val now = System.currentTimeMillis()
+        val playlist = Playlist(
+            id = UUID.randomUUID().toString(),
+            name = name,
+            songs = tracks.distinctBy { it.id },
+            createdAt = now,
+            updatedAt = now,
+            isOffline = false,
+            coverUri = coverUrl
+        )
+        save(load() + playlist)
+        return playlist
+    }
+
     /**
      * Adds [song] to the playlist with [playlistId]. If a song with the same id
      * already exists it is replaced in place (keeps position, guarantees no duplicate ids);
