@@ -76,7 +76,7 @@ fun SettingsScreen(
     var themeMode by remember { mutableStateOf(SettingsStore.load(prefs).themeMode) }
 
     // Theme mode change callback — updates MainActivity theme immediately
-    fun onThemeModeChange(newMode: String) {
+    fun applyThemeMode(newMode: String) {
         val editor = prefs.edit()
         settings = settings.copy(themeMode = newMode)
         SettingsStore.save(editor, settings)
@@ -228,17 +228,17 @@ fun SettingsScreen(
                 ) {
                     ThemeChip(
                         selected = themeMode == "system",
-                        onSelect = { onThemeModeChange("system") },
+                        onSelect = { applyThemeMode("system") },
                         label = { Text("System") }
                     )
                     ThemeChip(
                         selected = themeMode == "light",
-                        onSelect = { onThemeModeChange("light") },
+                        onSelect = { applyThemeMode("light") },
                         label = { Text("Light") }
                     )
                     ThemeChip(
                         selected = themeMode == "dark",
-                        onSelect = { onThemeModeChange("dark") },
+                        onSelect = { applyThemeMode("dark") },
                         label = { Text("Dark") }
                     )
                 }

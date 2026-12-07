@@ -185,6 +185,7 @@ fun PlayerScreen(
                         showLyrics = showLyrics,
                         lyricsLoading = lyricsLoading,
                         lyricsText = lyricsText,
+                        onToggleLyrics = { showLyrics = !showLyrics },
                         titleMaxLines = 2
                     )
                 }
@@ -242,6 +243,7 @@ fun PlayerScreen(
                     showLyrics = showLyrics,
                     lyricsLoading = lyricsLoading,
                     lyricsText = lyricsText,
+                    onToggleLyrics = { showLyrics = !showLyrics },
                     titleMaxLines = 1
                 )
             }
@@ -273,6 +275,7 @@ private fun PlayerContent(
     showLyrics: Boolean,
     lyricsLoading: Boolean,
     lyricsText: String?,
+    onToggleLyrics: () -> Unit,
     titleMaxLines: Int
 ) {
     // Title and artist
@@ -355,8 +358,30 @@ private fun PlayerContent(
         }
     }
 
-    // Lyrics section
-    if (showLyrics && (lyricsLoading || lyricsText != null)) {
+    // Sleep timer countdown + lyrics toggle
+    val timerRemaining = controller?.sleepTimerRemainingMs ?: 0L
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (timerRemaining > 0L) {
+            val mins = timerRemaining / 60000
+            val secs = (timerRemaining % 60000) / 1000
+            Text(
+                text = "Sleep in %d:%02d".format(mins, secs),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.size(12.dp))
+        }
+        TextButton(onClick = onToggleLyrics) {
+            Text(if (showLyrics) "Hide lyrics" else "Show lyrics")
+        }
+    }
+
+    // Lyrics section (also shown when lyrics are missing, so the toggle gives feedback)
+    if (showLyrics) {
         androidx.compose.material3.Card(
             modifier = Modifier.fillMaxWidth(),
             colors = androidx.compose.material3.CardDefaults.cardColors(
