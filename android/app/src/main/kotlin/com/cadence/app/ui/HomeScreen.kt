@@ -66,20 +66,15 @@ internal val FIRST_LAUNCH_SEED = intArrayOf(0, 1, 2, 3, 4, 5, 6)
 
 private const val RECOMMENDATION_COUNT = 6
 
-/** Color palette for smart-mix placeholder icon backgrounds. */
-private val SMART_MIX_COLORS = listOf(
-    /* placeholder colors; real values resolved inside @Composable via getMixColor() */
-    0, 1, 2, 3
-)
-
-/** Resolve cyclic placeholder color for a smart-mix tile. */
+/** Precomputed color palette for smart-mix tile backgrounds (resolved once, no Theme access). */
+// Precomputed color palette for smart-mix tile backgrounds (resolved once, no Theme access).
 @Composable
-private fun getMixColor(idx: Int): Color = listOf(
-    MaterialTheme.colorScheme.primaryContainer,
-    MaterialTheme.colorScheme.secondaryContainer,
-    MaterialTheme.colorScheme.tertiaryContainer,
-    MaterialTheme.colorScheme.surfaceVariant
-)[idx % 4]
+private fun rememberSmartMixColors(): List<Color> = listOf(
+        MaterialTheme.colorScheme.primaryContainer,
+        MaterialTheme.colorScheme.secondaryContainer,
+        MaterialTheme.colorScheme.tertiaryContainer,
+        MaterialTheme.colorScheme.surfaceVariant
+    )
 
 @Composable
 fun HomeScreen(
@@ -143,40 +138,43 @@ fun HomeScreen(
         }
     }
 
-    // ── Shared helpers ───────────────────────────────────────────────
+    // ── Precomputed values (read once, pass plain values down) ─────────
+    val smartMixColors = rememberSmartMixColors()
 
-    /** Turn History entries into a playable queue. */
-    fun playEntryList(entries: List<com.cadence.app.recommend.ListeningHistory.Entry>) {
-        if (entries.isEmpty()) return
-        val mediaItems = entries.map { e ->
-            val meta = MediaMetadata.Builder()
-                .setTitle(e.title ?: "Unknown")
-                .setArtist(e.artist ?: "Unknown Artist")
-            MediaItem.Builder()
-                .setUri(android.net.Uri.parse("app://${e.trackId}"))
-                .setMediaId(e.trackId)
-                .setMediaMetadata(meta.build())
-                .build()
+    // Stable callbacks to avoid recomposition on every scroll
+    val onRefreshCallback = remember { onRefresh }
+    val playEntryListCallback = remember(controller) {
+        { entries: List<com.cadence.app.recommend.ListeningHistory.Entry> ->
+            if (entries.isEmpty()) return@remember
+            val mediaItems = entries.map { e ->
+                val meta = MediaMetadata.Builder()
+                    .setTitle(e.title ?: "Unknown")
+                    .setArtist(e.artist ?: "Unknown Artist")
+                MediaItem.Builder()
+                    .setUri(android.net.Uri.parse("app://${e.trackId}"))
+                    .setMediaId(e.trackId)
+                    .setMediaMetadata(meta.build())
+                    .build()
+            }
+            controller.controller?.setMediaItems(mediaItems)
+            controller.controller?.prepare()
+            controller.controller?.play()
         }
-        controller.controller?.setMediaItems(mediaItems)
-        controller.controller?.prepare()
-        controller.controller?.play()
     }
-
-    /** Build MediaItem list from playlist songs. */
-    fun mediaItemsFor(songs: List<PlaylistSong>): List<MediaItem> = songs.map { song ->
-        val uri = if (song.localUri != null) android.net.Uri.fromFile(File(song.localUri!!))
-                  else android.net.Uri.parse("app://${song.id}")
-        val meta = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
-        song.thumbnailUrl?.let { url -> meta.setArtworkUri(android.net.Uri.parse(url)) }
-        MediaItem.Builder().setUri(uri).setMediaId(song.id).setMediaMetadata(meta.build()).build()
-    }
-
-    fun playPlaylistSongs(songs: List<PlaylistSong>) {
-        if (songs.isEmpty()) return
-        controller.controller?.setMediaItems(mediaItemsFor(songs))
-        controller.controller?.prepare()
-        controller.controller?.play()
+    val playPlaylistSongsCallback = remember(controller) {
+        { songs: List<PlaylistSong> ->
+            if (songs.isEmpty()) return@remember
+            val mediaItems = songs.map { song ->
+                val uri = if (song.localUri != null) android.net.Uri.fromFile(File(song.localUri!!))
+                          else android.net.Uri.parse("app://${song.id}")
+                val meta = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
+                song.thumbnailUrl?.let { url -> meta.setArtworkUri(android.net.Uri.parse(url)) }
+                MediaItem.Builder().setUri(uri).setMediaId(song.id).setMediaMetadata(meta.build()).build()
+            }
+            controller.controller?.setMediaItems(mediaItems)
+            controller.controller?.prepare()
+            controller.controller?.play()
+        }
     }
 
     // ── UI ───────────────────────────────────────────────────────────
@@ -193,7 +191,7 @@ fun HomeScreen(
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Recommended for you", style = MaterialTheme.typography.titleMedium,
                      modifier = Modifier.weight(1f))
-                OutlinedButton(onClick = onRefresh, enabled = !loading) {
+                OutlinedButton(onClick = onRefreshCallback, enabled = !loading) {
                     Icon(Icons.Default.Refresh, contentDescription = null,
                          modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(6.dp))
@@ -226,8 +224,8 @@ fun HomeScreen(
                              color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                ids.forEachIndexed { index, trackId ->
-                    item { RecommendationCard(rank = index + 1, trackId = trackId) }
+                items(ids, key = { trackId -> "rec_$trackId" }) { trackId ->
+                    RecommendationCard(rank = ids.indexOf(trackId) + 1, trackId = trackId)
                 }
             }
         }
@@ -238,37 +236,47 @@ fun HomeScreen(
                  modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 4.dp)) {
-                // Four static smart-mix tiles
-                item {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = 4.dp)
+            ) {
+                // Four static smart-mix tiles with stable keys
+                item(key = "mix_discover_weekly") {
                     SmartMixTile(
-                        mixId = "discover_weekly", name = "Discover Weekly", iconRes = Icons.Default.PlayArrow, idx = 0,
-                        history = historyEntries, onClick = { playEntryList(entriesForMix("discover_weekly", historyEntries)) }
+                        mixId = "discover_weekly", name = "Discover Weekly", idx = 0,
+                        colors = smartMixColors,
+                        history = historyEntries,
+                        onClick = { playEntryListCallback(entriesForMix("discover_weekly", historyEntries)) }
                     )
                 }
-                item {
+                item(key = "mix_daily_mix_1") {
                     SmartMixTile(
-                        mixId = "daily_mix_1", name = "Daily Mix 1", iconRes = Icons.Default.List, idx = 1,
-                        history = historyEntries, onClick = { playEntryList(entriesForMix("daily_mix_1", historyEntries)) }
+                        mixId = "daily_mix_1", name = "Daily Mix 1", idx = 1,
+                        colors = smartMixColors,
+                        history = historyEntries,
+                        onClick = { playEntryListCallback(entriesForMix("daily_mix_1", historyEntries)) }
                     )
                 }
-                item {
+                item(key = "mix_daily_mix_2") {
                     SmartMixTile(
-                        mixId = "daily_mix_2", name = "Daily Mix 2", iconRes = Icons.Default.PlayArrow, idx = 2,
-                        history = historyEntries, onClick = { playEntryList(entriesForMix("daily_mix_2", historyEntries)) }
+                        mixId = "daily_mix_2", name = "Daily Mix 2", idx = 2,
+                        colors = smartMixColors,
+                        history = historyEntries,
+                        onClick = { playEntryListCallback(entriesForMix("daily_mix_2", historyEntries)) }
                     )
                 }
-                item {
+                item(key = "mix_liked") {
                     SmartMixTile(
-                        mixId = "liked", name = "Liked", iconRes = Icons.Default.Star, idx = 3,
-                        history = historyEntries, onClick = { playEntryList(entriesForMix("liked", historyEntries)) }
+                        mixId = "liked", name = "Liked", idx = 3,
+                        colors = smartMixColors,
+                        history = historyEntries,
+                        onClick = { playEntryListCallback(entriesForMix("liked", historyEntries)) }
                     )
                 }
 
-                // User-playlist tiles
-                items(playlists) { p ->
-                    PlaylistCoverTile(playlist = p, onClick = { playPlaylistSongs(p.songs) })
+                // User-playlist tiles with stable keys
+                items(playlists, key = { p -> "playlist_${p.id}" }) { p ->
+                    PlaylistCoverTile(playlist = p, onClick = { playPlaylistSongsCallback(p.songs) })
                 }
             }
         }
@@ -293,25 +301,30 @@ fun HomeScreen(
                 listOf("discover_weekly", "daily_mix_1", "daily_mix_2", "liked")
             } else pinned.toList()
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    contentPadding = PaddingValues(bottom = 4.dp)) {
-                items(displayItems) { item ->
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(bottom = 4.dp)
+            ) {
+                items(displayItems, key = {
+                    when (it) {
+                        is Playlist -> "sd_playlist_${it.id}"
+                        is String -> "sd_mix_$it"
+                    }
+                }) { item ->
                     when (item) {
                         is Playlist -> CircularPlaylistTile(playlist = item,
-                            onClick = { playPlaylistSongs(item.songs) })
+                            onClick = { playPlaylistSongsCallback(item.songs) })
                         is String -> {
-                            val (name, iconR) = when (item) {
-                                "discover_weekly" -> ("Discover Weekly" to Icons.Default.PlayArrow)
-                                "daily_mix_1"     -> ("Daily Mix 1" to Icons.Default.List)
-                                "daily_mix_2"     -> ("Daily Mix 2" to Icons.Default.PlayArrow)
-                                "liked"           -> ("Liked" to Icons.Default.Star)
-                                else              -> ("Mixer" to Icons.Default.PlayArrow)
+                            val (name, idx) = when (item) {
+                                "discover_weekly" -> ("Discover Weekly" to 0)
+                                "daily_mix_1"     -> ("Daily Mix 1" to 1)
+                                "daily_mix_2"     -> ("Daily Mix 2" to 2)
+                                "liked"           -> ("Liked" to 3)
+                                else              -> ("Mixer" to 0)
                             }
-                            val idx = when (item) { "discover_weekly" -> 0; "daily_mix_1" -> 1;
-                                                  "daily_mix_2" -> 2; else -> 3 }
-                            CircularSmartMixTile(name = name, icon = iconR, index = idx,
-                                mixId = item, history = historyEntries,
-                                onClick = { playEntryList(entriesForMix(item, historyEntries)) })
+                            CircularSmartMixTile(name = name, index = idx,
+                                mixId = item, history = historyEntries, colors = smartMixColors,
+                                onClick = { playEntryListCallback(entriesForMix(item, historyEntries)) })
                         }
                     }
                 }
@@ -330,9 +343,9 @@ fun HomeScreen(
                      color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            items(historyEntries.take(8)) { entry ->
+            items(historyEntries.take(8), key = { e -> "history_${e.trackId}_${e.timestamp}" }) { entry ->
                 RecentPlayedRow(entry = entry,
-                    onClick = { playEntryList(listOf(entry)) })
+                    onClick = { playEntryListCallback(listOf(entry)) })
             }
         }
 
@@ -467,10 +480,14 @@ internal fun formatDuration(ms: Int): String {
 
 @Composable
 private fun SmartMixTile(
-    mixId: String, name: String, iconRes: androidx.compose.ui.graphics.vector.ImageVector, idx: Int,
+    mixId: String, name: String, idx: Int,
+    colors: List<Color>,
     history: List<com.cadence.app.recommend.ListeningHistory.Entry>, onClick: () -> Unit
 ) {
     val subset = entriesForMix(mixId, history)
+    val thumbnailUrl = subset.firstOrNull()?.thumbnailUrl
+    val bgColor = colors[idx % colors.size]
+    
     ElevatedCard(
         onClick = onClick,
         modifier = Modifier.size(width = 170.dp, height = 170.dp),
@@ -480,11 +497,17 @@ private fun SmartMixTile(
         Column(modifier = Modifier.fillMaxSize().padding(12.dp),
                verticalArrangement = Arrangement.SpaceBetween) {
             Box(modifier = Modifier.size(56.dp)
-                    .background(getMixColor(idx), RoundedCornerShape(12.dp)),
+                    .background(bgColor, RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center) {
-                Icon(iconRes, contentDescription = null,
-                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                     modifier = Modifier.size(28.dp))
+                thumbnailUrl?.let { url ->
+                    AsyncImage(
+                        model = url,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp))
+                    )
+                }
+                // No icon placeholder — plain colored tile when no image
             }
             Text(name, style = MaterialTheme.typography.bodyMedium,
                  fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
@@ -498,26 +521,28 @@ private fun SmartMixTile(
 
 @Composable
 private fun PlaylistCoverTile(playlist: Playlist, onClick: () -> Unit) {
+    val coverUrl = playlist.coverUri
+        ?: playlist.songs.firstNotNullOfOrNull { it.thumbnailUrl }
+    val hasImage = !coverUrl.isNullOrBlank()
+    
     ElevatedCard(onClick = onClick,
                  modifier = Modifier.width(140.dp).height(170.dp),
                  shape = RoundedCornerShape(12.dp),
                  colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
         Column(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                if (!playlist.coverUri.isNullOrEmpty()) {
-                    AsyncImage(model = File(playlist.coverUri!!),
-                               contentDescription = "${playlist.name} cover",
-                               contentScale = ContentScale.Crop,
-                               modifier = Modifier.fillMaxSize())
+                if (hasImage) {
+                    AsyncImage(
+                        model = coverUrl!!,
+                        contentDescription = "${playlist.name} cover",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 } else {
+                    // Plain colored tile (surfaceVariant) — no icon
                     Box(modifier = Modifier.fillMaxSize()
                             .background(MaterialTheme.colorScheme.surfaceVariant,
-                                        RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
-                        contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.List, contentDescription = null,
-                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                             modifier = Modifier.size(32.dp))
-                    }
+                                        RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)))
                 }
             }
             Text(playlist.name, style = MaterialTheme.typography.bodySmall,
@@ -530,21 +555,24 @@ private fun PlaylistCoverTile(playlist: Playlist, onClick: () -> Unit) {
 
 @Composable
 private fun CircularPlaylistTile(playlist: Playlist, onClick: () -> Unit) {
+    val coverUrl = playlist.coverUri
+        ?: playlist.songs.firstNotNullOfOrNull { it.thumbnailUrl }
+    val hasImage = !coverUrl.isNullOrBlank()
+    
     Column(horizontalAlignment = Alignment.CenterHorizontally,
            modifier = Modifier.clickable(onClick = onClick)) {
         Box(modifier = Modifier.size(64.dp).clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center) {
-            if (!playlist.coverUri.isNullOrEmpty()) {
-                AsyncImage(model = File(playlist.coverUri!!),
-                           contentDescription = "${playlist.name} cover",
-                           contentScale = ContentScale.Crop,
-                           modifier = Modifier.size(64.dp))
-            } else {
-                Icon(Icons.Default.List, contentDescription = null,
-                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                     modifier = Modifier.size(28.dp))
+            if (hasImage) {
+                AsyncImage(
+                    model = coverUrl!!,
+                    contentDescription = "${playlist.name} cover",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(64.dp).clip(CircleShape)
+                )
             }
+            // No icon placeholder — plain colored circle when no image
         }
         Spacer(Modifier.height(4.dp))
         Text(playlist.name, style = MaterialTheme.typography.labelSmall,
@@ -555,17 +583,28 @@ private fun CircularPlaylistTile(playlist: Playlist, onClick: () -> Unit) {
 
 @Composable
 private fun CircularSmartMixTile(
-    name: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
-    index: Int, mixId: String, history: List<com.cadence.app.recommend.ListeningHistory.Entry>,
+    name: String, index: Int, mixId: String,
+    history: List<com.cadence.app.recommend.ListeningHistory.Entry>,
+    colors: List<Color>,
     onClick: () -> Unit
 ) {
+    val subset = entriesForMix(mixId, history)
+    val thumbnailUrl = subset.firstOrNull()?.thumbnailUrl
+    val bgColor = colors[index % colors.size]
+    
     Column(horizontalAlignment = Alignment.CenterHorizontally,
            modifier = Modifier.clickable(onClick = onClick)) {
-        Box(modifier = Modifier.size(64.dp).clip(CircleShape).background(getMixColor(index)),
+        Box(modifier = Modifier.size(64.dp).clip(CircleShape).background(bgColor),
             contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null,
-                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                 modifier = Modifier.size(28.dp))
+            thumbnailUrl?.let { url ->
+                AsyncImage(
+                    model = url,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(64.dp).clip(CircleShape)
+                )
+            }
+            // No icon placeholder — plain colored circle when no image
         }
         Spacer(Modifier.height(4.dp))
         Text(name, style = MaterialTheme.typography.labelSmall,
@@ -582,12 +621,18 @@ private fun RecentPlayedRow(
     ElevatedCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Box(modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp))
+            Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.PlayArrow, contentDescription = null,
-                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                     modifier = Modifier.size(20.dp))
+                entry.thumbnailUrl?.let { url ->
+                    AsyncImage(
+                        model = url,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
+                    )
+                }
+                // No icon placeholder — plain colored square when no image
             }
             Spacer(Modifier.size(12.dp))
             Column(modifier = Modifier.weight(1f)) {
