@@ -31,8 +31,8 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,8 +57,12 @@ import com.cadence.app.CadenceApp
 import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistSong
 import com.cadence.app.playback.PlaybackController
+import com.cadence.app.recommend.ListeningHistory
+import com.cadence.app.recommend.MetadataRecommender
 import com.cadence.app.playback.QueuedSong
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -67,7 +71,6 @@ internal val FIRST_LAUNCH_SEED = intArrayOf(0, 1, 2, 3, 4, 5, 6)
 private const val RECOMMENDATION_COUNT = 6
 
 /** Precomputed color palette for smart-mix tile backgrounds (resolved once, no Theme access). */
-// Precomputed color palette for smart-mix tile backgrounds (resolved once, no Theme access).
 @Composable
 private fun rememberSmartMixColors(): List<Color> = listOf(
         MaterialTheme.colorScheme.primaryContainer,
@@ -84,6 +87,7 @@ fun HomeScreen(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var modelStatus by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var suggestions by remember { mutableStateOf<List<Int>?>(null) }
@@ -93,15 +97,21 @@ fun HomeScreen(
     // ── Home sections state ──────────────────────────────────────────
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     var historyEntries by remember {
-        mutableStateOf<List<com.cadence.app.recommend.ListeningHistory.Entry>>(emptyList())
+        mutableStateOf<List<ListeningHistory.Entry>>(emptyList())
     }
     var sectionsLoading by remember { mutableStateOf(false) }
+
+    // Recommended smart mix state
+    var recommendedEntries by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
+    var recommendedLoading by remember { mutableStateOf(false) }
 
     // Load recommendations + home data
     LaunchedEffect(refreshSignal) {
         loading = true
         inferenceError = null
         sectionsLoading = true
+        recommendedLoading = true
+
         val result = withContext(Dispatchers.Default) {
             runCatching {
                 val ranker = app.rankerRunner
@@ -128,6 +138,74 @@ fun HomeScreen(
         val hResult = withContext(Dispatchers.IO) { runCatching { app.history.recentEntries(20) } }
         hResult.onSuccess { historyEntries = it }
 
+        // Load Spotify library data for recommended mix
+        withContext(Dispatchers.IO) {
+            try {
+                val prefs = context.getSharedPreferences("com.cadence.app.prefs", 0)
+                val token = prefs.getString("spotify_access_token", "") ?: ""
+
+                if (token.isNotEmpty()) {
+                    val spotifyApi = app.spotifyApi
+                    val spotifyResolver = app.spotifyResolver
+
+                    // Load liked tracks
+                    val likedResult = runCatching { spotifyApi.likedTracks(token) }
+                    val likedTracks = likedResult.getOrDefault(emptyList())
+
+                    // Load playlist tracks
+                    val playlistsResult = runCatching { spotifyApi.playlists(token) }
+                    val playlistTracks = playlistsResult.getOrDefault(emptyList())
+                        .flatMap { playlist ->
+                            runCatching { spotifyApi.playlistTracks(token, playlist.id) }
+                                .getOrDefault(emptyList())
+                        }
+
+                    // Combine all tracks
+                    val allTracks = likedTracks + playlistTracks
+
+                    if (allTracks.isNotEmpty()) {
+                        // Build artist name -> artistId map from tracks
+                        val libraryArtistsByName = allTracks.associateBy(
+                            { it.artist },
+                            { it.artistId ?: "unknown" }
+                        )
+
+                        // Get artist genres for all artist IDs
+                        val artistIds = allTracks.mapNotNull { it.artistId }.toSet()
+                        val artistGenresById = runCatching {
+                            spotifyApi.artistGenres(token, artistIds)
+                        }.getOrDefault(emptyMap())
+
+                        // Build artistToGenre mapping
+                        val recommender = MetadataRecommender()
+                        val artistToGenre = recommender.artistToGenre(artistGenresById, libraryArtistsByName)
+
+                        // Build history artists list
+                        val historyArtists = historyEntries.mapNotNull { it.artist }
+
+                        // Get genre weights and recommend
+                        val genreWeights = recommender.genreWeights(historyArtists, artistToGenre)
+
+                        if (genreWeights.isNotEmpty()) {
+                            val recommendedTracks = recommender.recommend(
+                                tracks = allTracks,
+                                historyArtists = historyArtists,
+                                artistToGenre = artistToGenre,
+                                limit = 10
+                            )
+
+                            // Convert to Entries
+                            recommendedEntries = recommender.mixEntries(recommendedTracks)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                // Fail gracefully - keep empty recommendedEntries
+            } finally {
+                recommendedLoading = false
+            }
+        }
+
         sectionsLoading = false
     }
 
@@ -143,37 +221,71 @@ fun HomeScreen(
 
     // Stable callbacks to avoid recomposition on every scroll
     val onRefreshCallback = remember { onRefresh }
+
+    // playEntryListCallback - handles Spotify track resolution
     val playEntryListCallback = remember(controller) {
-        { entries: List<com.cadence.app.recommend.ListeningHistory.Entry> ->
+        { entries: List<ListeningHistory.Entry> ->
             if (entries.isEmpty()) return@remember
-            val mediaItems = entries.map { e ->
-                val meta = MediaMetadata.Builder()
-                    .setTitle(e.title ?: "Unknown")
-                    .setArtist(e.artist ?: "Unknown Artist")
-                MediaItem.Builder()
-                    .setUri(android.net.Uri.parse("app://${e.trackId}"))
-                    .setMediaId(e.trackId)
-                    .setMediaMetadata(meta.build())
-                    .build()
+            CoroutineScope(Dispatchers.IO).launch {
+                val mediaItems = entries.map { entry ->
+                    val meta = MediaMetadata.Builder()
+                        .setTitle(entry.title ?: "Unknown")
+                        .setArtist(entry.artist ?: "Unknown Artist")
+
+                    // Resolve Spotify tracks via spotifyResolver
+                    val uri = if (entry.trackId.startsWith("spotify:")) {
+                        // Extract Spotify track ID from "spotify:track:<id>" or use as-is
+                        val spotifyId = entry.trackId.substringAfterLast(":")
+                        val videoId = app.spotifyResolver.resolveVideoId(entry.title ?: "", entry.artist ?: "")
+
+                        videoId?.let { "app://$it" } ?: "app://${entry.trackId}"
+                    } else {
+                        // YouTube track - keep existing behavior
+                        "app://${entry.trackId}"
+                    }
+
+                    MediaItem.Builder()
+                        .setUri(android.net.Uri.parse(uri))
+                        .setMediaMetadata(meta.build())
+                        .build()
+                }
+
+                controller.controller?.setMediaItems(mediaItems)
+                controller.controller?.prepare()
+                controller.controller?.play()
             }
-            controller.controller?.setMediaItems(mediaItems)
-            controller.controller?.prepare()
-            controller.controller?.play()
         }
     }
+
+    // playPlaylistSongsCallback - handles Spotify track resolution
     val playPlaylistSongsCallback = remember(controller) {
         { songs: List<PlaylistSong> ->
             if (songs.isEmpty()) return@remember
-            val mediaItems = songs.map { song ->
-                val uri = if (song.localUri != null) android.net.Uri.fromFile(File(song.localUri!!))
-                          else android.net.Uri.parse("app://${song.id}")
-                val meta = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
-                song.thumbnailUrl?.let { url -> meta.setArtworkUri(android.net.Uri.parse(url)) }
-                MediaItem.Builder().setUri(uri).setMediaId(song.id).setMediaMetadata(meta.build()).build()
+            CoroutineScope(Dispatchers.IO).launch {
+                val mediaItems = songs.map { song ->
+                    val uri: android.net.Uri = if (song.localUri != null) {
+                        android.net.Uri.fromFile(File(song.localUri!!))
+                    } else {
+                        // Handle Spotify tracks - resolve via spotifyResolver
+                        val uriString = if (song.source == "spotify") {
+                            val videoId = app.spotifyResolver.resolveVideoId(song.title, song.artist)
+                            videoId?.let { "app://$it" } ?: "app://${song.id}"
+                        } else {
+                            // YouTube track - keep existing behavior
+                            "app://${song.id}"
+                        }
+                        android.net.Uri.parse(uriString)
+                    }
+
+                    val meta = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
+                    song.thumbnailUrl?.let { url -> meta.setArtworkUri(android.net.Uri.parse(url)) }
+                    MediaItem.Builder().setUri(uri).setMediaMetadata(meta.build()).build()
+                }
+
+                controller.controller?.setMediaItems(mediaItems)
+                controller.controller?.prepare()
+                controller.controller?.play()
             }
-            controller.controller?.setMediaItems(mediaItems)
-            controller.controller?.prepare()
-            controller.controller?.play()
         }
     }
 
@@ -190,10 +302,10 @@ fun HomeScreen(
         item {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Recommended for you", style = MaterialTheme.typography.titleMedium,
-                     modifier = Modifier.weight(1f))
+                      modifier = Modifier.weight(1f))
                 OutlinedButton(onClick = onRefreshCallback, enabled = !loading) {
                     Icon(Icons.Default.Refresh, contentDescription = null,
-                         modifier = Modifier.size(18.dp))
+                          modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(6.dp))
                     Text("Refresh")
                 }
@@ -208,8 +320,8 @@ fun HomeScreen(
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.size(12.dp))
                     Text("Generating recommendations…",
-                         style = MaterialTheme.typography.bodyMedium,
-                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                          style = MaterialTheme.typography.bodyMedium,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         } else {
@@ -220,8 +332,8 @@ fun HomeScreen(
                 if (ids.isEmpty()) {
                     item {
                         Text("No more recommendations right now — play a few tracks and try again.",
-                             style = MaterialTheme.typography.bodyMedium,
-                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                              style = MaterialTheme.typography.bodyMedium,
+                              color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 items(ids, key = { trackId -> "rec_$trackId" }) { trackId ->
@@ -233,17 +345,27 @@ fun HomeScreen(
         // ═══ SECTION 1 – Your Playlists & Smart Mixes ═══════════════════
         item {
             Text("Your Playlists & Smart Mixes", style = MaterialTheme.typography.titleSmall,
-                 modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(bottom = 4.dp)
             ) {
-                // Four static smart-mix tiles with stable keys
+                // Five static smart-mix tiles with stable keys (added "recommended")
+                item(key = "mix_recommended") {
+                    if (recommendedEntries.isNotEmpty()) {
+                        SmartMixTile(
+                            mixId = "recommended", name = "Recommended for You", idx = 0,
+                            colors = smartMixColors,
+                            history = recommendedEntries,
+                            onClick = { playEntryListCallback(recommendedEntries) }
+                        )
+                    }
+                }
                 item(key = "mix_discover_weekly") {
                     SmartMixTile(
-                        mixId = "discover_weekly", name = "Discover Weekly", idx = 0,
+                        mixId = "discover_weekly", name = "Discover Weekly", idx = 1,
                         colors = smartMixColors,
                         history = historyEntries,
                         onClick = { playEntryListCallback(entriesForMix("discover_weekly", historyEntries)) }
@@ -251,7 +373,7 @@ fun HomeScreen(
                 }
                 item(key = "mix_daily_mix_1") {
                     SmartMixTile(
-                        mixId = "daily_mix_1", name = "Daily Mix 1", idx = 1,
+                        mixId = "daily_mix_1", name = "Daily Mix 1", idx = 2,
                         colors = smartMixColors,
                         history = historyEntries,
                         onClick = { playEntryListCallback(entriesForMix("daily_mix_1", historyEntries)) }
@@ -259,7 +381,7 @@ fun HomeScreen(
                 }
                 item(key = "mix_daily_mix_2") {
                     SmartMixTile(
-                        mixId = "daily_mix_2", name = "Daily Mix 2", idx = 2,
+                        mixId = "daily_mix_2", name = "Daily Mix 2", idx = 3,
                         colors = smartMixColors,
                         history = historyEntries,
                         onClick = { playEntryListCallback(entriesForMix("daily_mix_2", historyEntries)) }
@@ -267,7 +389,7 @@ fun HomeScreen(
                 }
                 item(key = "mix_liked") {
                     SmartMixTile(
-                        mixId = "liked", name = "Liked", idx = 3,
+                        mixId = "liked", name = "Liked", idx = 4,
                         colors = smartMixColors,
                         history = historyEntries,
                         onClick = { playEntryListCallback(entriesForMix("liked", historyEntries)) }
@@ -285,15 +407,15 @@ fun HomeScreen(
         if (historyEntries.isEmpty() && playlists.isEmpty()) {
             item {
                 Text("Play a few tracks first to power up your Smart Mixes",
-                     style = MaterialTheme.typography.bodySmall,
-                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
         // ═══ SECTION 2 – Speed Dial ════════════════════════════════════
         item {
             Text("Speed Dial", style = MaterialTheme.typography.titleSmall,
-                 modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
             val pinned = playlists.filter { it.pinned }
@@ -317,10 +439,10 @@ fun HomeScreen(
                             onClick = { playPlaylistSongsCallback(item.songs) })
                         is String -> {
                             val (name, idx) = when (item) {
-                                "discover_weekly" -> ("Discover Weekly" to 0)
-                                "daily_mix_1"     -> ("Daily Mix 1" to 1)
-                                "daily_mix_2"     -> ("Daily Mix 2" to 2)
-                                "liked"           -> ("Liked" to 3)
+                                "discover_weekly" -> ("Discover Weekly" to 1)
+                                "daily_mix_1"     -> ("Daily Mix 1" to 2)
+                                "daily_mix_2"     -> ("Daily Mix 2" to 3)
+                                "liked"           -> ("Liked" to 4)
                                 else              -> ("Mixer" to 0)
                             }
                             CircularSmartMixTile(name = name, index = idx,
@@ -335,13 +457,13 @@ fun HomeScreen(
         // ═══ SECTION 3 – Recently Played ═══════════════════════════════
         item {
             Text("Recently Played", style = MaterialTheme.typography.titleSmall,
-                 modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (historyEntries.isEmpty()) {
             item {
                 Text("Nothing yet — start listening",
-                     style = MaterialTheme.typography.bodySmall,
-                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             items(historyEntries.take(8), key = { e -> "history_${e.trackId}_${e.timestamp}" }) { entry ->
@@ -358,8 +480,8 @@ fun HomeScreen(
 // ── Smart-mix helper ─────────────────────────────────────────────────
 
 /** Return the history-entry subset for [mixId]. */
-private fun entriesForMix(mixId: String, entries: List<com.cadence.app.recommend.ListeningHistory.Entry>):
-        List<com.cadence.app.recommend.ListeningHistory.Entry> =
+internal fun entriesForMix(mixId: String, entries: List<ListeningHistory.Entry>):
+        List<ListeningHistory.Entry> =
     when (mixId) {
         "discover_weekly" -> entries.take(10)
         "daily_mix_1"     -> entries.take(5)
@@ -368,6 +490,7 @@ private fun entriesForMix(mixId: String, entries: List<com.cadence.app.recommend
             val completed = entries.filter { it.completedMs > 0 }
             if (completed.isNotEmpty()) completed else entries
         }
+        "recommended"     -> entries  // Return all recommended entries
         else              -> emptyList()
     }
 
@@ -483,12 +606,12 @@ internal fun formatDuration(ms: Int): String {
 private fun SmartMixTile(
     mixId: String, name: String, idx: Int,
     colors: List<Color>,
-    history: List<com.cadence.app.recommend.ListeningHistory.Entry>, onClick: () -> Unit
+    history: List<ListeningHistory.Entry>, onClick: () -> Unit
 ) {
     val subset = entriesForMix(mixId, history)
     val thumbnailUrl = subset.firstOrNull()?.thumbnailUrl
     val bgColor = colors[idx % colors.size]
-    
+
     ElevatedCard(
         onClick = onClick,
         modifier = Modifier.size(width = 170.dp, height = 170.dp),
@@ -525,7 +648,7 @@ private fun PlaylistCoverTile(playlist: Playlist, onClick: () -> Unit) {
     val coverUrl = playlist.coverUri
         ?: playlist.songs.firstNotNullOfOrNull { it.thumbnailUrl }
     val hasImage = !coverUrl.isNullOrBlank()
-    
+
     ElevatedCard(onClick = onClick,
                  modifier = Modifier.width(140.dp).height(170.dp),
                  shape = RoundedCornerShape(12.dp),
@@ -559,7 +682,7 @@ private fun CircularPlaylistTile(playlist: Playlist, onClick: () -> Unit) {
     val coverUrl = playlist.coverUri
         ?: playlist.songs.firstNotNullOfOrNull { it.thumbnailUrl }
     val hasImage = !coverUrl.isNullOrBlank()
-    
+
     Column(horizontalAlignment = Alignment.CenterHorizontally,
            modifier = Modifier.clickable(onClick = onClick)) {
         Box(modifier = Modifier.size(64.dp).clip(CircleShape)
@@ -585,14 +708,14 @@ private fun CircularPlaylistTile(playlist: Playlist, onClick: () -> Unit) {
 @Composable
 private fun CircularSmartMixTile(
     name: String, index: Int, mixId: String,
-    history: List<com.cadence.app.recommend.ListeningHistory.Entry>,
+    history: List<ListeningHistory.Entry>,
     colors: List<Color>,
     onClick: () -> Unit
 ) {
     val subset = entriesForMix(mixId, history)
     val thumbnailUrl = subset.firstOrNull()?.thumbnailUrl
     val bgColor = colors[index % colors.size]
-    
+
     Column(horizontalAlignment = Alignment.CenterHorizontally,
            modifier = Modifier.clickable(onClick = onClick)) {
         Box(modifier = Modifier.size(64.dp).clip(CircleShape).background(bgColor),
@@ -616,7 +739,7 @@ private fun CircularSmartMixTile(
 
 @Composable
 private fun RecentPlayedRow(
-    entry: com.cadence.app.recommend.ListeningHistory.Entry,
+    entry: ListeningHistory.Entry,
     onClick: () -> Unit
 ) {
     ElevatedCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
