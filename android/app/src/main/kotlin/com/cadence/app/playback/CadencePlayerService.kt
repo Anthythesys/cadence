@@ -92,7 +92,8 @@ class CadencePlayerService : MediaLibraryService() {
                             prev.mediaId,
                             prev.mediaMetadata.durationMs ?: 0L,
                             prev.mediaMetadata.title?.toString(),
-                            prev.mediaMetadata.artist?.toString()
+                            prev.mediaMetadata.artist?.toString(),
+                            prev.mediaMetadata.artworkUri?.toString()
                         )
                         lastRecordedMediaId = prev.mediaId
                     }
@@ -111,7 +112,8 @@ class CadencePlayerService : MediaLibraryService() {
                             item.mediaId,
                             item.mediaMetadata.durationMs ?: 0L,
                             item.mediaMetadata.title?.toString(),
-                            item.mediaMetadata.artist?.toString()
+                            item.mediaMetadata.artist?.toString(),
+                            item.mediaMetadata.artworkUri?.toString()
                         )
                         lastRecordedMediaId = item.mediaId
                     }
@@ -199,12 +201,13 @@ class CadencePlayerService : MediaLibraryService() {
         trackId: String,
         completedMs: Long,
         title: String? = null,
-        artist: String? = null
+        artist: String? = null,
+        thumbnailUrl: String? = null
     ) {
         serviceScope.launch {
             try {
                 CadenceApp.getInstance(this@CadencePlayerService)?.history?.record(
-                    trackId, completedMs, title, artist
+                    trackId, completedMs, title, artist, thumbnailUrl
                 )
             } catch (e: Exception) {
                 Log.e(tag, "Failed to record history for $trackId", e)

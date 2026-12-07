@@ -21,14 +21,15 @@ class ListeningHistory(
         val completedMs: Long,
         val timestamp: Long,
         val title: String? = null,
-        val artist: String? = null
+        val artist: String? = null,
+        val thumbnailUrl: String? = null
     )
 
     /**
-     * Record a play or skip event for [trackId]. [title]/[artist] are optional
+     * Record a play or skip event for [trackId]. [title]/[artist]/[thumbnailUrl] are optional
      * (entries recorded by older builds deserialize with them null).
      */
-    fun record(trackId: String, completedMs: Long, title: String? = null, artist: String? = null) {
+    fun record(trackId: String, completedMs: Long, title: String? = null, artist: String? = null, thumbnailUrl: String? = null) {
         val entries = loadEntries()
         entries.add(
             Entry(
@@ -36,7 +37,8 @@ class ListeningHistory(
                 completedMs = completedMs,
                 timestamp = System.currentTimeMillis(),
                 title = title,
-                artist = artist
+                artist = artist,
+                thumbnailUrl = thumbnailUrl
             )
         )
         historyFile.writeText(json.encodeToString(entries))
