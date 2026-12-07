@@ -23,7 +23,8 @@ data class SpotifyTrack(
     val id: String,
     val title: String,
     val artist: String,
-    val thumbnailUrl: String? = null
+    val thumbnailUrl: String? = null,
+    val artistId: String? = null
 )
 
 /** A Spotify playlist with its tracks. */
@@ -144,8 +145,10 @@ class SpotifyApi(
         if (obj == null) return null
         val id = obj.string("id") ?: return null
         val title = obj.string("name") ?: return null
-        val artist = (obj["artists"] as? JsonArray)?.firstOrNull()?.jsonObject?.string("name") ?: "Unknown"
-        return SpotifyTrack(id, title, artist, firstImageUrl(obj))
+        val artistObj = (obj["artists"] as? JsonArray)?.firstOrNull()?.jsonObject
+        val artist = artistObj?.string("name") ?: "Unknown"
+        val artistId = artistObj?.string("id")
+        return SpotifyTrack(id, title, artist, firstImageUrl(obj), artistId)
     }
 
     private fun JsonObject.string(key: String): String? =
