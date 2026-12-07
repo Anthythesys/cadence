@@ -39,5 +39,7 @@ data class Playlist(
     val songs: List<PlaylistSong>,
     val createdAt: Long,
     val updatedAt: Long,
-    val isOffline: Boolean = false
+    val isOffline: Boolean = false,
+    val coverUri: String? = null,
+    val pinned: Boolean = false
 )

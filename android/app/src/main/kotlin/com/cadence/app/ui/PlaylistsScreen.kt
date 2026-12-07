@@ -8,7 +8,9 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,12 +23,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.AlertDialog
@@ -51,8 +56,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.MutableState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
@@ -69,6 +78,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Playlists screen: lists playlists, lets the user create, export, import,
@@ -94,13 +104,52 @@ fun PlaylistsScreen(
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var showPlaylistSongs by remember { mutableStateOf(false) }
+    val noticeMessage = remember { mutableStateOf<String?>(null) }
 
-    val playlistsState by remember { mutableStateOf<List<Playlist>>(playlists) }
     val downloadRepository: DownloadRepository = app.downloadRepository
     val playlistRepository: PlaylistRepository = app.playlistRepository
     val scope = rememberCoroutineScope()
     var pendingAddSong by remember { mutableStateOf<PlaylistSong?>(null) }
     var confirmDeletePlaylist by remember { mutableStateOf<Playlist?>(null) }
+
+    // State to track which playlist is picking a cover
+    var pendingCoverPlaylistId by remember { mutableStateOf<String?>(null) }
+
+    // Cover image picker launcher
+    val coverPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        uri?.let { pickedUri ->
+            pendingCoverPlaylistId?.let { playlistId ->
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        try {
+                            context.contentResolver.openInputStream(pickedUri)?.use { inputStream ->
+                                val coversDir = File(context.filesDir, "covers")
+                                if (!coversDir.exists()) coversDir.mkdirs()
+                                val coverFile = File(coversDir, "${playlistId}.jpg")
+                                coverFile.outputStream().use { output ->
+                                    inputStream.copyTo(output)
+                                }
+                                coverFile.absolutePath
+                            }
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
+                    result?.let { coverPath ->
+                        val updated = playlists.map { p ->
+                            if (p.id == playlistId) p.copy(coverUri = coverPath, updatedAt = System.currentTimeMillis()) else p
+                        }
+                        playlistRepository.save(updated)
+                        playlists = updated
+                        noticeMessage.value = "Cover updated"
+                    } ?: run {
+                        noticeMessage.value = "Failed to set cover"
+                    }
+                    pendingCoverPlaylistId = null
+                }
+            }
+        }
+    }
 
     // Load playlists on first composition
     LaunchedEffect(Unit) {
@@ -221,7 +270,23 @@ fun PlaylistsScreen(
                             PlaylistCard(
                                 playlist = playlist,
                                 onSelect = { selectedPlaylistId = playlist.id; showPlaylistSongs = true },
-                                onDelete = { confirmDeletePlaylist = playlist }
+                                onDelete = { confirmDeletePlaylist = playlist },
+                                onPickCover = { playlistId ->
+                                    pendingCoverPlaylistId = playlistId
+                                    coverPickerLauncher.launch("image/*")
+                                },
+                                onTogglePin = { playlistId, pinned ->
+                                    scope.launch {
+                                        val updated = withContext(Dispatchers.IO) {
+                                            playlists.map { p ->
+                                                if (p.id == playlistId) p.copy(pinned = pinned, updatedAt = System.currentTimeMillis()) else p
+                                            }
+                                        }
+                                        playlistRepository.save(updated)
+                                        playlists = updated
+                                        noticeMessage.value = if (pinned) "Pinned to Speed Dial" else "Unpinned from Speed Dial"
+                                    }
+                                }
                             )
                         }
                     }
@@ -289,12 +354,62 @@ fun PlaylistsScreen(
 private fun PlaylistCard(
     playlist: Playlist,
     onSelect: () -> Unit,
-    onDelete: (Playlist) -> Unit
+    onDelete: (Playlist) -> Unit,
+    onPickCover: (String) -> Unit,
+    onTogglePin: (String, Boolean) -> Unit
 ) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.padding(16.dp)) {
+            // Cover thumbnail
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        color = if (playlist.coverUri != null) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant
+                    )
+            ) {
+                if (playlist.coverUri != null) {
+                    AsyncImage(
+                        model = File(playlist.coverUri!!),
+                        contentDescription = "Playlist cover",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(48.dp)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .padding(12.dp)
+                            .background(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.List,
+                            contentDescription = "Playlist cover",
+                            modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.size(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(playlist.name, style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(playlist.name, style = MaterialTheme.typography.titleMedium)
+                    if (playlist.pinned) {
+                        Spacer(Modifier.size(4.dp))
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = "Pinned to Speed Dial",
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 Text("${playlist.songs.size} ${if (playlist.songs.size == 1) "song" else "songs"}",
                      style = MaterialTheme.typography.bodyMedium,
@@ -311,12 +426,25 @@ private fun PlaylistCard(
                 }
             }
             Spacer(Modifier.size(12.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                IconButton(onClick = onSelect) {
-                    Icon(Icons.Default.List, contentDescription = "View songs")
+            // Action buttons column
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onPickCover(playlist.id) }) {
+                        Text(if (playlist.coverUri != null) "Change cover" else "Cover")
+                    }
                 }
-                IconButton(onClick = { onDelete(playlist) }) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete playlist")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { onTogglePin(playlist.id, !playlist.pinned) }) {
+                        Text(if (playlist.pinned) "Unpin" else "Pin")
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onSelect) {
+                        Icon(Icons.Default.List, contentDescription = "View songs")
+                    }
+                    IconButton(onClick = { onDelete(playlist) }) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete playlist")
+                    }
                 }
             }
         }
