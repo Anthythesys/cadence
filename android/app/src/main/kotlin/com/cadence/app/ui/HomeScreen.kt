@@ -309,6 +309,7 @@ fun HomeScreen(
                     when (it) {
                         is Playlist -> "sd_playlist_${it.id}"
                         is String -> "sd_mix_$it"
+                        else -> "sd_${it.hashCode()}"
                     }
                 }) { item ->
                     when (item) {
