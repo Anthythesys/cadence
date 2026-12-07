@@ -147,9 +147,21 @@ private fun HistoryCard(entry: ListeningHistory.Entry) {
         Row(modifier = Modifier.padding(16.dp)) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = entry.trackId,
-                    style = MaterialTheme.typography.titleSmall
+                    text = entry.title ?: entry.trackId,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
+                val artist = entry.artist
+                if (!artist.isNullOrBlank()) {
+                    Text(
+                        text = artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "Recorded $timestamp",

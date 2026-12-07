@@ -88,7 +88,12 @@ class CadencePlayerService : MediaLibraryService() {
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 lastMediaItem?.let { prev ->
                     if (prev.mediaId != lastRecordedMediaId) {
-                        recordHistory(prev.mediaId, prev.mediaMetadata.durationMs ?: 0L)
+                        recordHistory(
+                            prev.mediaId,
+                            prev.mediaMetadata.durationMs ?: 0L,
+                            prev.mediaMetadata.title?.toString(),
+                            prev.mediaMetadata.artist?.toString()
+                        )
                         lastRecordedMediaId = prev.mediaId
                     }
                 }
@@ -102,7 +107,12 @@ class CadencePlayerService : MediaLibraryService() {
             if (playbackState == Player.STATE_ENDED) {
                 lastMediaItem?.let { item ->
                     if (item.mediaId != lastRecordedMediaId) {
-                        recordHistory(item.mediaId, item.mediaMetadata.durationMs ?: 0L)
+                        recordHistory(
+                            item.mediaId,
+                            item.mediaMetadata.durationMs ?: 0L,
+                            item.mediaMetadata.title?.toString(),
+                            item.mediaMetadata.artist?.toString()
+                        )
                         lastRecordedMediaId = item.mediaId
                     }
                 }
@@ -185,10 +195,17 @@ class CadencePlayerService : MediaLibraryService() {
     }
 
 // Record playback history safely on the IO dispatcher.
-    private fun recordHistory(trackId: String, completedMs: Long) {
+    private fun recordHistory(
+        trackId: String,
+        completedMs: Long,
+        title: String? = null,
+        artist: String? = null
+    ) {
         serviceScope.launch {
             try {
-                CadenceApp.getInstance(this@CadencePlayerService)?.history?.record(trackId, completedMs)
+                CadenceApp.getInstance(this@CadencePlayerService)?.history?.record(
+                    trackId, completedMs, title, artist
+                )
             } catch (e: Exception) {
                 Log.e(tag, "Failed to record history for $trackId", e)
             }

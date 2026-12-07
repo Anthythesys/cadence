@@ -16,12 +16,29 @@ class ListeningHistory(
     private val json: Json = Json { ignoreUnknownKeys = true }
 ) {
     @Serializable
-    data class Entry(val trackId: String, val completedMs: Long, val timestamp: Long)
+    data class Entry(
+        val trackId: String,
+        val completedMs: Long,
+        val timestamp: Long,
+        val title: String? = null,
+        val artist: String? = null
+    )
 
-    /** Record a play or skip event for [trackId]. */
-    fun record(trackId: String, completedMs: Long) {
+    /**
+     * Record a play or skip event for [trackId]. [title]/[artist] are optional
+     * (entries recorded by older builds deserialize with them null).
+     */
+    fun record(trackId: String, completedMs: Long, title: String? = null, artist: String? = null) {
         val entries = loadEntries()
-        entries.add(Entry(trackId = trackId, completedMs = completedMs, timestamp = System.currentTimeMillis()))
+        entries.add(
+            Entry(
+                trackId = trackId,
+                completedMs = completedMs,
+                timestamp = System.currentTimeMillis(),
+                title = title,
+                artist = artist
+            )
+        )
         historyFile.writeText(json.encodeToString(entries))
     }
 
