@@ -52,8 +52,14 @@ import androidx.compose.ui.unit.sp
 import com.cadence.app.CadenceApp
 import com.cadence.app.config.AppSettings
 import com.cadence.app.config.SettingsStore
+import com.cadence.app.data.PlaylistRepository
+import com.cadence.app.data.PlaylistSong
+import com.cadence.app.source.spotify.SpotifyApi
+import com.cadence.app.source.spotify.SpotifyTrack
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Random
@@ -82,6 +88,8 @@ fun SettingsScreen(
     var settings by remember { mutableStateOf(SettingsStore.load(prefs)) }
     var showSaved by remember { mutableStateOf(false) }
     var themeMode by remember { mutableStateOf(SettingsStore.load(prefs).themeMode) }
+    var isSyncing by remember { mutableStateOf(false) }
+    var lastSyncSummary by remember { mutableStateOf<String?>(null) }
 
     // Theme mode change callback — updates MainActivity theme immediately
     fun applyThemeMode(newMode: String) {
@@ -311,6 +319,109 @@ fun SettingsScreen(
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Connect Spotify", style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                // Sync Now section
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isSyncing) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                if (settings.spotifyAccessToken.isBlank()) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Connect Spotify first")
+                                    }
+                                    return@TextButton
+                                }
+                                isSyncing = true
+                                lastSyncSummary = null
+                                scope.launch(Dispatchers.IO) {
+                                    val freshPrefs = context.getSharedPreferences(PREFERENCES_FILE, Context.MODE_PRIVATE)
+                                    val freshSettings = SettingsStore.load(freshPrefs)
+                                    val token = freshSettings.spotifyAccessToken
+                                    if (token.isBlank()) {
+                                        withContext(Dispatchers.Main) {
+                                            isSyncing = false
+                                            scope.launch { snackbarHostState.showSnackbar("Connect Spotify first") }
+                                        }
+                                        return@launch
+                                    }
+                                    val api = SpotifyApi()
+                                    var totalTracks = 0
+                                    var totalPlaylists = 0
+                                    val repo = app.playlistRepository
+                                    
+                                    // Sync Liked Songs
+                                    val likedTracks = api.likedTracks(token)
+                                    if (likedTracks.isNotEmpty()) {
+                                        val songs = repo.spotifySongsToLocal(likedTracks, emptyMap())
+                                        val coverUrl = likedTracks.firstOrNull()?.thumbnailUrl
+                                        repo.importSpotify("Liked Songs (Spotify)", songs, coverUrl)
+                                        totalTracks += songs.size
+                                        totalPlaylists++
+                                    }
+                                    
+                                    // Sync Playlists
+                                    val playlists = api.playlists(token)
+                                    for (playlist in playlists) {
+                                        val tracks = api.playlistTracks(token, playlist.id)
+                                        if (tracks.isNotEmpty()) {
+                                            val songs = repo.spotifySongsToLocal(tracks, emptyMap())
+                                            repo.importSpotify(playlist.name, songs, playlist.thumbnailUrl)
+                                            totalTracks += songs.size
+                                            totalPlaylists++
+                                        }
+                                    }
+                                    
+                                    withContext(Dispatchers.Main) {
+                                        isSyncing = false
+                                        if (totalTracks == 0 && totalPlaylists == 0) {
+                                            lastSyncSummary = "No Spotify content found — token may have expired"
+                                            scope.launch { snackbarHostState.showSnackbar("No Spotify content found — token may have expired") }
+                                        } else {
+                                            val summary = "Synced $totalTracks tracks into $totalPlaylists playlists"
+                                            lastSyncSummary = summary
+                                            scope.launch { snackbarHostState.showSnackbar(summary) }
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !isSyncing && settings.spotifyAccessToken.isNotBlank(),
+                            modifier = Modifier.padding(vertical = 12.dp).weight(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Text("Sync Now", style = MaterialTheme.typography.titleSmall)
+                            }
+                        }
+                        if (settings.spotifyAccessToken.isBlank() && !isSyncing) {
+                            Text(
+                                "Connect Spotify first",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    lastSyncSummary?.let { summary ->
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
                     }
                 }
             }

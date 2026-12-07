@@ -57,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.MutableState
+import com.cadence.app.config.SettingsStore
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -521,18 +522,42 @@ private fun PlaylistSongsScreen(
     onBack: () -> Unit,
     onAddSong: (PlaylistSong) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var revision by remember { mutableIntStateOf(0) }
     var downloading by remember { mutableStateOf<Boolean>(false) }
     var downloadError by remember { mutableStateOf<String?>(null) }
-    val playlist = remember(revision) {
-        app.playlistRepository.load().firstOrNull { it.id == playlistId }
+    
+    // Sort mode persisted in prefs
+    val prefs = remember {
+        context.getSharedPreferences("com.cadence.app.prefs", Context.MODE_PRIVATE)
     }
-    if (playlist == null) {
+    var sortMode by remember { mutableStateOf(prefs.getString("playlist_sort_mode", "default") ?: "default") }
+    val sortedPlaylist = remember(revision, sortMode) {
+        app.playlistRepository.load().firstOrNull { it.id == playlistId }?.let { playlist ->
+            val sortedSongs = when (sortMode) {
+                "genre" -> playlist.songs.sortedWith(
+                    compareByDescending<PlaylistSong> { it.genre != null }
+                        .thenBy { it.genre ?: "" }
+                        .thenBy { it.artist }
+                )
+                "artist" -> playlist.songs.sortedBy { it.artist }
+                else -> playlist.songs
+            }
+            playlist.copy(songs = sortedSongs)
+        }
+    }
+    // Use the sorted playlist songs directly
+    val songs = sortedPlaylist?.songs ?: emptyList()
+    
+    val onSortModeChange = { newMode: String ->
+        sortMode = newMode
+        prefs.edit().putString("playlist_sort_mode", newMode).apply()
+    }
+    if (sortedPlaylist == null) {
         onBack()
         return
     }
-    val songs = playlist.songs
 
     val onDownloadAll: () -> Unit = {
         downloading = true
@@ -574,7 +599,7 @@ private fun PlaylistSongsScreen(
                     Icon(Icons.Default.Close, contentDescription = "Close")
                 }
                 Text(
-                    text = playlist.name,
+                    text = sortedPlaylist?.name ?: "Playlist",
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
@@ -588,7 +613,29 @@ private fun PlaylistSongsScreen(
                     }
                 }
             }
-                if (playlist.songs.isEmpty()) {
+            // Sort mode selector
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Sort:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FilterChip(
+                    selected = sortMode == "default",
+                    onClick = { onSortModeChange("default") },
+                    label = { Text("Default") }
+                )
+                FilterChip(
+                    selected = sortMode == "genre",
+                    onClick = { onSortModeChange("genre") },
+                    label = { Text("Genre") }
+                )
+                FilterChip(
+                    selected = sortMode == "artist",
+                    onClick = { onSortModeChange("artist") },
+                    label = { Text("Artist") }
+                )
+            }
+                if (songs.isEmpty()) {
                     Column(
                         modifier = Modifier.weight(1f),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -605,7 +652,7 @@ private fun PlaylistSongsScreen(
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        playlist.songs.forEach { song ->
+                        songs.forEach { song ->
                             item {
                                 PlaylistSongCard(
                                     song = song,

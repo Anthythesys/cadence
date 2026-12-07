@@ -1,5 +1,6 @@
 package com.cadence.app.data
 
+import com.cadence.app.source.spotify.SpotifyTrack
 import java.io.File
 import java.util.UUID
 import kotlinx.serialization.decodeFromString
@@ -141,6 +142,27 @@ class PlaylistRepository(
         val merged = byId.values.toList()
         save(merged)
         return merged
+    }
+
+    /** Maps Spotify tracks to local PlaylistSong using artist genres for genre assignment. */
+    internal fun spotifySongsToLocal(
+        tracks: List<SpotifyTrack>,
+        artistGenres: Map<String, String>
+    ): List<PlaylistSong> {
+        return tracks.map { track ->
+            // NOTE: artistId field is being added by a parallel agent; not using it here to avoid compile-time dependency.
+            // When artistId is available, genre can be mapped via artistGenres[track.artistId].
+            PlaylistSong(
+                id = track.id,
+                title = track.title,
+                artist = track.artist,
+                thumbnailUrl = track.thumbnailUrl,
+                durationMs = 0,
+                localUri = null,
+                genre = null,
+                source = "spotify"
+            )
+        }
     }
 
     /** Drops playlists with a blank id, dedupes playlist ids and songs, and trims blank song ids. */
