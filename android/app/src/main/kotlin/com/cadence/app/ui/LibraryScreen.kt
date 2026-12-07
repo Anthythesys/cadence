@@ -132,147 +132,144 @@ fun LibraryScreen(
         scanMessage = "Queue cleared."
     }
 
-    Column(
+    LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Queue",
-                style = MaterialTheme.typography.headlineSmall,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = "${songs.size} ${if (songs.size == 1) "track" else "tracks"}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Queue",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "${songs.size} ${if (songs.size == 1) "track" else "tracks"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
-
-        Spacer(Modifier.height(16.dp))
 
         val needsRuntimePermission = Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
 
-        FilledTonalButton(
-            onClick = {
-                if (needsRuntimePermission) {
-                    permissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
-                } else {
-                    scanTrigger++
+        item {
+            FilledTonalButton(
+                onClick = {
+                    if (needsRuntimePermission) {
+                        permissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
+                    } else {
+                        scanTrigger++
+                    }
+                },
+                enabled = !scanning,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (scanning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.size(8.dp))
                 }
-            },
-            enabled = !scanning,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            if (scanning) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    strokeWidth = 2.dp
-                )
-                Spacer(Modifier.size(8.dp))
+                Text(if (scanning) "Scanning local music…" else "Scan local music")
             }
-            Text(if (scanning) "Scanning local music…" else "Scan local music")
         }
 
         scanMessage?.let { message ->
+            item {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (message.contains("denied", ignoreCase = true) ||
+                        message.contains("failed", ignoreCase = true)
+                    ) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item {
             Spacer(Modifier.height(8.dp))
+            HorizontalDivider()
             Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (message.contains("denied", ignoreCase = true) ||
-                    message.contains("failed", ignoreCase = true)
-                ) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant
+                text = "Queued tracks",
+                style = MaterialTheme.typography.titleMedium
             )
         }
 
-        Spacer(Modifier.height(16.dp))
-        HorizontalDivider()
-        Spacer(Modifier.height(8.dp))
-
-        Text(
-            text = "Queued tracks",
-            style = MaterialTheme.typography.titleMedium
-        )
-        Spacer(Modifier.height(8.dp))
-
         if (songs.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(top = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    Icons.Default.List,
-                    contentDescription = null,
-                    modifier = Modifier.size(48.dp),
-                    tint = MaterialTheme.colorScheme.outline
-                )
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = "Your queue is empty",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Scan your local library above to add tracks, or pick " +
-                        "recommendations on the Home tab.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        Icons.Default.List,
+                        contentDescription = null,
+                        modifier = Modifier.size(48.dp),
+                        tint = MaterialTheme.colorScheme.outline
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "Your queue is empty",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Scan your local library above to add tracks, or pick " +
+                            "recommendations on the Home tab.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                songs.forEach { song ->
-                    item {
-                        QueuedSongCard(
-                            song = song,
-                            downloadRepository = downloadRepository,
-                            playlistRepository = playlistRepository,
-                            controller = controller,
-                            onAddToPlaylist = { addSongToPlaylist = it }
-                        )
-                    }
+            songs.forEach { song ->
+                item {
+                    QueuedSongCard(
+                        song = song,
+                        downloadRepository = downloadRepository,
+                        playlistRepository = playlistRepository,
+                        controller = controller,
+                        onAddToPlaylist = { addSongToPlaylist = it }
+                    )
                 }
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 16.dp)
-        ) {
-            TextButton(
-                onClick = {
-                    confirmClear = true
-                },
-                enabled = songs.isNotEmpty()
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
             ) {
-                Icon(
-                    Icons.Default.Delete,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.size(6.dp))
-                Text("Clear queue")
+                TextButton(
+                    onClick = {
+                        confirmClear = true
+                    },
+                    enabled = songs.isNotEmpty()
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text("Clear queue")
+                }
             }
         }
     }

@@ -157,18 +157,25 @@ fun PlaylistsScreen(
         pendingAddSong = song
     }
 
-    Column(
+    LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        item {
         // Compact action row: the app-level top bar already shows the tab title,
         // and a nested TopAppBar left no vertical room for content in landscape.
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Create lives here so it is reachable in both orientations without
+            // scrolling (the empty state below the fold is not always visible).
+            androidx.compose.material3.Button(onClick = { showNewPlaylistDialog = true }) {
+                Text("Create playlist")
+            }
             IconButton(onClick = onExport) {
                 Icon(Icons.Default.Share, contentDescription = "Export playlists")
             }
@@ -176,15 +183,28 @@ fun PlaylistsScreen(
                 Icon(Icons.Default.Add, contentDescription = "Import playlists")
             }
         }
+        }
+
+        // Export/import feedback (these were set but never rendered)
+        (exportError ?: importError)?.let { message ->
+            item {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+            )
+            }
+        }
                 if (loading) {
-                    Text("Loading playlists…")
+                    item { Text("Loading playlists…") }
                 } else if (playlists.isEmpty()) {
-                    // Scrollable: in landscape the viewport is short enough to clip
-                    // a centered empty state (button unreachable otherwise).
+                    item {
                     Column(
                         modifier = Modifier
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState())
+                            .fillMaxWidth()
                             .padding(vertical = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -193,31 +213,21 @@ fun PlaylistsScreen(
                         Text("No playlists yet")
                         Spacer(Modifier.height(4.dp))
                         Text("Create your first playlist below")
-                        Spacer(Modifier.height(16.dp))
-                        androidx.compose.material3.Button(
-                            onClick = { showNewPlaylistDialog = true }
-                        ) {
-                            androidx.compose.material3.Text("Create playlist")
-                        }
+                    }
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        playlists.forEach { playlist ->
-                            item {
-                                PlaylistCard(
-                                    playlist = playlist,
-                                    onSelect = { selectedPlaylistId = playlist.id; showPlaylistSongs = true },
-                                    onAddSong = { addSongToPlaylistDialog(it) },
-                                    onDelete = { confirmDeletePlaylist = playlist }
-                                )
-                            }
+                    playlists.forEach { playlist ->
+                        item {
+                            PlaylistCard(
+                                playlist = playlist,
+                                onSelect = { selectedPlaylistId = playlist.id; showPlaylistSongs = true },
+                                onDelete = { confirmDeletePlaylist = playlist }
+                            )
                         }
                     }
                 }
 
+        item {
                 // New playlist dialog
                 if (showNewPlaylistDialog) {
                     NewPlaylistDialog(
@@ -266,9 +276,11 @@ fun PlaylistsScreen(
                     ConfirmDeleteDialog(
                         playlist = toDelete,
                         playlistRepository = playlistRepository,
+                        onDeleted = { playlists = playlists.filterNot { it.id == toDelete.id } },
                         onDismiss = { confirmDeletePlaylist = null }
                     )
                 }
+        }
     }
 }
 
@@ -277,7 +289,6 @@ fun PlaylistsScreen(
 private fun PlaylistCard(
     playlist: Playlist,
     onSelect: () -> Unit,
-    onAddSong: (PlaylistSong) -> Unit,
     onDelete: (Playlist) -> Unit
 ) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -303,9 +314,6 @@ private fun PlaylistCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 IconButton(onClick = onSelect) {
                     Icon(Icons.Default.List, contentDescription = "View songs")
-                }
-                IconButton(onClick = { onAddSong(PlaylistSong(id = "", title = "", artist = "")) }) {
-                    Icon(Icons.Default.Add, contentDescription = "Add song")
                 }
                 IconButton(onClick = { onDelete(playlist) }) {
                     Icon(Icons.Default.Delete, contentDescription = "Delete playlist")
@@ -423,29 +431,35 @@ private fun PlaylistSongsScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(playlist.name) },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.Close, contentDescription = "Close") } },
-                actions = {
-                    IconButton(onClick = onDownloadAll) {
-                        if (downloading) {
-                            androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(16.dp))
-                        } else {
-                            Icon(Icons.Default.ShoppingCart, contentDescription = "Download all")
-                        }
+    Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp)
+        ) {
+            // Compact header: the app-level top bar already shows the tab title,
+            // and a nested TopAppBar left no vertical room for content in landscape.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Default.Close, contentDescription = "Close")
+                }
+                Text(
+                    text = playlist.name,
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+                IconButton(onClick = onDownloadAll) {
+                    if (downloading) {
+                        androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                    } else {
+                        Icon(Icons.Default.ShoppingCart, contentDescription = "Download all")
                     }
                 }
-            )
-        },
-        content = { paddingValues ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(paddingValues)
-                    .padding(horizontal = 16.dp)
-            ) {
+            }
                 if (playlist.songs.isEmpty()) {
                     Column(
                         modifier = Modifier.weight(1f),
@@ -517,17 +531,15 @@ private fun PlaylistSongsScreen(
                 }
 
                 // Download status
-                downloadError?.let { message ->
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                }
+            downloadError?.let { message ->
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
             }
-        }
-    )
+    }
 }
 
 /** One song in a playlist. */
@@ -634,6 +646,7 @@ private fun AddSongToPlaylistDialog(
 private fun ConfirmDeleteDialog(
     playlist: Playlist,
     playlistRepository: PlaylistRepository,
+    onDeleted: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -643,6 +656,7 @@ private fun ConfirmDeleteDialog(
         confirmButton = {
             TextButton(onClick = {
                 playlistRepository.delete(playlist.id)
+                onDeleted()
                 onDismiss()
             }) { Text("Delete") }
         },
