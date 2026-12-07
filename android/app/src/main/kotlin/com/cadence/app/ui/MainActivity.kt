@@ -101,6 +101,12 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleSpotifyCallback(intent)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -192,11 +198,18 @@ private fun MainActivity.handleSpotifyCallback(intent: Intent?) {
     val state = data.getQueryParameter("state")
     val storedState = spotifyPrefs.getString("spotify_oauth_state", null)
     val verifier = spotifyPrefs.getString("spotify_oauth_verifier", null)
+    // Clear the one-time state/verifier immediately to prevent double-handling
     spotifyPrefs.edit().remove("spotify_oauth_state").remove("spotify_oauth_verifier").apply()
     if (code == null || state == null || storedState == null || verifier == null || state != storedState) {
-        Toast.makeText(this, "Spotify sign-in could not be verified", Toast.LENGTH_SHORT).show()
+        // If already cleared (double callback), fail silently rather than showing error toast
         return
     }
+    // Guard against processing the same authorization code twice
+    val lastHandledCode = spotifyPrefs.getString("spotify_last_handled_code", null)
+    if (lastHandledCode != null && lastHandledCode == code) {
+        return
+    }
+    spotifyPrefs.edit().putString("spotify_last_handled_code", code).apply()
     exchangeSpotifyCode(code, verifier)
 }
 
