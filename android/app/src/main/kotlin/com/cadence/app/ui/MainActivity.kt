@@ -1,6 +1,14 @@
 package com.cadence.app.ui
 
 import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.widget.Toast
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -68,8 +76,12 @@ import com.cadence.app.playback.PlaybackController
 private const val PREFERENCES_FILE = "com.cadence.app.prefs"
 
 class MainActivity : ComponentActivity() {
+    lateinit var spotifyPrefs: SharedPreferences
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        spotifyPrefs = getSharedPreferences(PREFERENCES_FILE, Context.MODE_PRIVATE)
+        handleSpotifyCallback(intent)
         val app = CadenceApp.getInstance(this)
         setContent {
             val prefs = getSharedPreferences(PREFERENCES_FILE, Context.MODE_PRIVATE)
@@ -171,6 +183,62 @@ private fun CadenceScaffold(
         )
     }
 }
+
+/** Handle the cadence://spotify-callback deep link from the Spotify PKCE login. */
+private fun MainActivity.handleSpotifyCallback(intent: Intent?) {
+    val data = intent?.data ?: return
+    if (data.scheme != "cadence" || data.host != "spotify-callback") return
+    val code = data.getQueryParameter("code")
+    val state = data.getQueryParameter("state")
+    val storedState = spotifyPrefs.getString("spotify_oauth_state", null)
+    val verifier = spotifyPrefs.getString("spotify_oauth_verifier", null)
+    spotifyPrefs.edit().remove("spotify_oauth_state").remove("spotify_oauth_verifier").apply()
+    if (code == null || state == null || storedState == null || verifier == null || state != storedState) {
+        Toast.makeText(this, "Spotify sign-in could not be verified", Toast.LENGTH_SHORT).show()
+        return
+    }
+    exchangeSpotifyCode(code, verifier)
+}
+
+private fun MainActivity.exchangeSpotifyCode(code: String, verifier: String) {
+    val clientId = SettingsStore.load(spotifyPrefs).spotifyClientId
+    if (clientId.isBlank()) {
+        Toast.makeText(this, "Enter a Spotify Client ID first", Toast.LENGTH_SHORT).show()
+        return
+    }
+    // Network on a background thread — never block the main thread in onCreate.
+    Thread {
+        try {
+            val body = FormBody.Builder()
+                .add("grant_type", "authorization_code")
+                .add("code", code)
+                .add("redirect_uri", "cadence://spotify-callback")
+                .add("client_id", clientId)
+                .add("code_verifier", verifier)
+                .build()
+            val request = Request.Builder()
+                .url("https://accounts.spotify.com/api/token")
+                .post(body)
+                .build()
+            OkHttpClient().newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    runOnUiThread { Toast.makeText(this, "Spotify sign-in failed (${response.code})", Toast.LENGTH_SHORT).show() }
+                    return@use
+                }
+                val text = response.body?.string().orEmpty()
+                val token = Json { ignoreUnknownKeys = true }.decodeFromString<SpotifyTokenResponse>(text).access_token
+                val settings = SettingsStore.load(spotifyPrefs).copy(spotifyAccessToken = token)
+                spotifyPrefs.edit().also { SettingsStore.save(it, settings) }.apply()
+                runOnUiThread { Toast.makeText(this, "Spotify connected", Toast.LENGTH_SHORT).show() }
+            }
+        } catch (e: Exception) {
+            runOnUiThread { Toast.makeText(this, "Spotify sign-in error: ${e.message}", Toast.LENGTH_SHORT).show() }
+        }
+    }.start()
+}
+
+@kotlinx.serialization.Serializable
+private data class SpotifyTokenResponse(val access_token: String)
 
 @Composable
 private fun MiniPlayerRow(controller: PlaybackController, onOpenPlayer: () -> Unit) {

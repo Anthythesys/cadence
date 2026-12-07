@@ -3,6 +3,8 @@
 package com.cadence.app.ui
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -22,16 +25,17 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -44,11 +48,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.cadence.app.CadenceApp
 import com.cadence.app.config.AppSettings
 import com.cadence.app.config.SettingsStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.Random
 
 private const val PREFERENCES_FILE = "com.cadence.app.prefs"
 
@@ -265,6 +273,46 @@ fun SettingsScreen(
                     persist(settings.copy(audioQuality = it))
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+            }
+        }
+
+        item {
+            SectionHeader("Spotify")
+        }
+        item {
+            SettingsCard {
+                var clientId by remember { mutableStateOf(settings.spotifyClientId) }
+                OutlinedTextField(
+                    value = clientId,
+                    onValueChange = { clientId = it },
+                    label = { Text("Spotify Client ID") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
+                        imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                    )
+                )
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                TextButton(
+                    onClick = {
+                        val newSettings = settings.copy(spotifyClientId = clientId)
+                        persist(newSettings)
+                        startSpotifyOAuth(context, clientId, scope, snackbarHostState, prefs)
+                    },
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Connect Spotify", style = MaterialTheme.typography.titleSmall)
+                    }
+                }
             }
         }
 
@@ -486,4 +534,41 @@ private fun ThemeChip(selected: Boolean, onSelect: () -> Unit, label: @Composabl
         onClick = onSelect,
         label = label
     )
+}
+
+/** Generates PKCE challenge and launches Spotify OAuth URL via ACTION_VIEW. */
+private fun startSpotifyOAuth(
+    context: Context,
+    clientId: String,
+    scope: kotlinx.coroutines.CoroutineScope,
+    snackbarHostState: SnackbarHostState,
+    prefs: android.content.SharedPreferences
+) {
+    if (clientId.isBlank()) {
+        scope.launch { snackbarHostState.showSnackbar("Enter a Client ID first") }
+        return
+    }
+    val random = Random()
+    val state = (0..15).map { "0123456789abcdef"[random.nextInt(16)] }.joinToString("")
+    val verifierBytes = ByteArray(64)
+    random.nextBytes(verifierBytes)
+    val codeVerifier = Base64.getUrlEncoder().withoutPadding().encodeToString(verifierBytes).trim()
+    val sha256 = MessageDigest.getInstance("SHA-256").digest(codeVerifier.toByteArray())
+    val codeChallenge = Base64.getUrlEncoder().withoutPadding().encodeToString(sha256)
+    // Persist pending state/verifier in prefs so MainActivity can verify on callback
+    val editor = prefs.edit()
+    editor.putString("spotify_oauth_state", state)
+    editor.putString("spotify_oauth_verifier", codeVerifier)
+    editor.apply()
+    val redirectUri = Uri.encode("cadence://spotify-callback")
+    val url = buildString {
+        append("https://accounts.spotify.com/authorize?response_type=code")
+        append("&client_id=").append(Uri.encode(clientId))
+        append("&redirect_uri=").append(redirectUri)
+        append("&state=").append(Uri.encode(state))
+        append("&scope=user-library-read%20playlist-read-private%20playlist-read-collaborative")
+        append("&code_challenge=").append(Uri.encode(codeChallenge))
+        append("&code_challenge_method=S256")
+    }
+    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
 }

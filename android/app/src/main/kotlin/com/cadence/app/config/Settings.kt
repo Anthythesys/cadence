@@ -30,7 +30,10 @@ data class AppSettings(
     val gaplessPlayback: Boolean = true,
     val normalizeVolume: Boolean = true,
     val lyricsEnabled: Boolean = true,
-    val downloadWifiOnly: Boolean = true
+    val downloadWifiOnly: Boolean = true,
+    // --- Spotify integration (defaults keep old JSON loadable) ---
+    val spotifyClientId: String = "",
+    val spotifyAccessToken: String = ""
 )
 
 private const val KEY_SETTINGS = "com.cadence.app.settings"
