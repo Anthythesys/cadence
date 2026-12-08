@@ -337,6 +337,16 @@ fun SearchScreen(
                 )
             }
         }
+        if (currentHits == null && query.isNotBlank() && query.length < 2) {
+            item {
+                Text(
+                    text = "Type at least 2 characters",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
         if (currentHits != null) {
             item {
                 Text(
