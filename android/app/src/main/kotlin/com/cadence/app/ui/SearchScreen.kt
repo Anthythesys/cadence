@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -56,6 +57,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.debounce
+import androidx.compose.runtime.collectAsState
 
 private const val NOTICE_DURATION_MS = 3000L
 
@@ -80,8 +86,13 @@ fun SearchScreen(
     var playlistTracks by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var playlistLoading by remember { mutableStateOf(false) }
     var playlistError by remember { mutableStateOf<String?>(null) }
-    // Track in-flight downloads: hitId -> progress (0.0f to 1.0f)
-    var downloadProgress by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
+    // Track in-flight downloads: hitId -> progress (0.0f to 1.0f).
+    // The flow is written on every progress callback (many times/sec); the UI
+    // collects a debounced (~5Hz) copy so list rows recompose at most every 200ms.
+    val downloadProgressFlow = remember { MutableStateFlow(emptyMap<String, Float>()) }
+    val downloadProgress by remember {
+        downloadProgressFlow.debounce(200L).distinctUntilChanged()
+    }.collectAsState(initial = emptyMap())
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -208,7 +219,8 @@ fun SearchScreen(
     fun downloadHit(hit: SearchHit) {
         keyboardController?.hide()
         // Mark this hit as downloading with 0% progress
-        downloadProgress = downloadProgress + (hit.id to 0f)
+        val current = downloadProgressFlow.value
+        downloadProgressFlow.value = current + (hit.id to 0f)
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -227,7 +239,7 @@ fun SearchScreen(
                             result.headers,
                             onProgress = { downloadedBytes, totalBytes ->
                                 val progress = if (totalBytes > 0) (downloadedBytes.toFloat() / totalBytes) else 0f
-                                downloadProgress = downloadProgress + (hit.id to progress.coerceIn(0f, 1f))
+                                downloadProgressFlow.value = downloadProgressFlow.value + (hit.id to progress.coerceIn(0f, 1f))
                             }
                         )
                         if (downloaded != null) {
@@ -245,7 +257,8 @@ fun SearchScreen(
                 notice = msg
             } finally {
                 // Remove from in-flight tracking
-                downloadProgress = downloadProgress - hit.id
+                val current = downloadProgressFlow.value
+                downloadProgressFlow.value = current - hit.id
             }
         }
     }
@@ -393,92 +406,80 @@ fun SearchScreen(
 
                     if (songs.isNotEmpty()) {
                         sectionHeader("Songs")
-                        for (hit in songs) {
-                            item {
-                                SearchHitCard(
-                                    hit = hit,
-                                    progress = downloadProgress[hit.id],
-                                    onAdd = { addToQueue(hit) },
-                                    onPlay = { playHit(hit) },
-                                    onDownload = { downloadHit(hit) },
-                                    onOpenPlaylist = { openPlaylist(hit) }
-                                )
-                            }
-                        }
-                    }
-                    if (videos.isNotEmpty()) {
-                        sectionHeader("Videos")
-                        for (hit in videos) {
-                            item {
-                                SearchHitCard(
-                                    hit = hit,
-                                    progress = downloadProgress[hit.id],
-                                    onAdd = { addToQueue(hit) },
-                                    onPlay = { playHit(hit) },
-                                    onDownload = { downloadHit(hit) },
-                                    onOpenPlaylist = { openPlaylist(hit) }
-                                )
-                            }
-                        }
-                    }
-                    if (playlists.isNotEmpty()) {
-                        sectionHeader("Playlists")
-                        for (hit in playlists) {
-                            item {
-                                SearchHitCard(
-                                    hit = hit,
-                                    progress = downloadProgress[hit.id],
-                                    onAdd = { addToQueue(hit) },
-                                    onPlay = { playHit(hit) },
-                                    onDownload = { downloadHit(hit) },
-                                    onOpenPlaylist = { openPlaylist(hit) }
-                                )
-                            }
-                        }
-                    }
-                    if (albums.isNotEmpty()) {
-                        sectionHeader("Albums")
-                        for (hit in albums) {
-                            item {
-                                SearchHitCard(
-                                    hit = hit,
-                                    progress = downloadProgress[hit.id],
-                                    onAdd = { addToQueue(hit) },
-                                    onPlay = { playHit(hit) },
-                                    onDownload = { downloadHit(hit) },
-                                    onOpenPlaylist = { openPlaylist(hit) }
-                                )
-                            }
-                        }
-                    }
-                    if (others.isNotEmpty()) {
-                        sectionHeader("Others")
-                        for (hit in others) {
-                            item {
-                                SearchHitCard(
-                                    hit = hit,
-                                    progress = downloadProgress[hit.id],
-                                    onAdd = { addToQueue(hit) },
-                                    onPlay = { playHit(hit) },
-                                    onDownload = { downloadHit(hit) },
-                                    onOpenPlaylist = { openPlaylist(hit) }
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    // Show filtered results without section headers
-                    for (hit in filteredHits) {
-                        item {
-                            SearchHitCard(
+                        items(songs, key = { it.id }) { hit ->
+                            SearchHitCardWithProgress(
                                 hit = hit,
-                                progress = downloadProgress[hit.id],
+                                downloadProgress = downloadProgress,
                                 onAdd = { addToQueue(hit) },
                                 onPlay = { playHit(hit) },
                                 onDownload = { downloadHit(hit) },
                                 onOpenPlaylist = { openPlaylist(hit) }
                             )
                         }
+                    }
+                    if (videos.isNotEmpty()) {
+                        sectionHeader("Videos")
+                        items(videos, key = { it.id }) { hit ->
+                            SearchHitCardWithProgress(
+                                hit = hit,
+                                downloadProgress = downloadProgress,
+                                onAdd = { addToQueue(hit) },
+                                onPlay = { playHit(hit) },
+                                onDownload = { downloadHit(hit) },
+                                onOpenPlaylist = { openPlaylist(hit) }
+                            )
+                        }
+                    }
+                    if (playlists.isNotEmpty()) {
+                        sectionHeader("Playlists")
+                        items(playlists, key = { it.id }) { hit ->
+                            SearchHitCardWithProgress(
+                                hit = hit,
+                                downloadProgress = downloadProgress,
+                                onAdd = { addToQueue(hit) },
+                                onPlay = { playHit(hit) },
+                                onDownload = { downloadHit(hit) },
+                                onOpenPlaylist = { openPlaylist(hit) }
+                            )
+                        }
+                    }
+                    if (albums.isNotEmpty()) {
+                        sectionHeader("Albums")
+                        items(albums, key = { it.id }) { hit ->
+                            SearchHitCardWithProgress(
+                                hit = hit,
+                                downloadProgress = downloadProgress,
+                                onAdd = { addToQueue(hit) },
+                                onPlay = { playHit(hit) },
+                                onDownload = { downloadHit(hit) },
+                                onOpenPlaylist = { openPlaylist(hit) }
+                            )
+                        }
+                    }
+                    if (others.isNotEmpty()) {
+                        sectionHeader("Others")
+                        items(others, key = { it.id }) { hit ->
+                            SearchHitCardWithProgress(
+                                hit = hit,
+                                downloadProgress = downloadProgress,
+                                onAdd = { addToQueue(hit) },
+                                onPlay = { playHit(hit) },
+                                onDownload = { downloadHit(hit) },
+                                onOpenPlaylist = { openPlaylist(hit) }
+                            )
+                        }
+                    }
+                } else {
+                    // Show filtered results without section headers
+                    items(filteredHits, key = { it.id }) { hit ->
+                        SearchHitCardWithProgress(
+                            hit = hit,
+                            downloadProgress = downloadProgress,
+                            onAdd = { addToQueue(hit) },
+                            onPlay = { playHit(hit) },
+                            onDownload = { downloadHit(hit) },
+                            onOpenPlaylist = { openPlaylist(hit) }
+                        )
                     }
                 }
             }
@@ -525,6 +526,27 @@ fun SearchScreen(
             }
         )
     }
+}
+
+/** Reads progress for a single hit and delegates to SearchHitCard. */
+@Composable
+private fun SearchHitCardWithProgress(
+    hit: SearchHit,
+    downloadProgress: Map<String, Float>,
+    onAdd: () -> Unit,
+    onPlay: () -> Unit,
+    onDownload: () -> Unit,
+    onOpenPlaylist: (SearchHit) -> Unit = {}
+) {
+    val progress = downloadProgress[hit.id]
+    SearchHitCard(
+        hit = hit,
+        progress = progress,
+        onAdd = onAdd,
+        onPlay = onPlay,
+        onDownload = onDownload,
+        onOpenPlaylist = onOpenPlaylist
+    )
 }
 
 /** One search result card. */

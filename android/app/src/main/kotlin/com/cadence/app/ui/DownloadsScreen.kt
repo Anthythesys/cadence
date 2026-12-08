@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
@@ -112,49 +113,47 @@ fun DownloadsScreen(
             }
             }
         } else {
-                        downloads.forEach { song ->
-                            item {
-                                DownloadedSongCard(
-                                    song = song,
-                                    onPlay = {
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) {
-                                                val path = downloadRepository.localPath(song.id)
-                                                if (path != null && controller?.connected == true) {
-                                                    val metadataBuilder = MediaMetadata.Builder()
-                                                        .setTitle(song.title)
-                                                        .setArtist(song.artist)
-                                                    song.thumbnailUrl?.let { url ->
-                                                        metadataBuilder.setArtworkUri(Uri.parse(url))
-                                                    }
-                                                    val item = MediaItem.Builder()
-                                                        .setUri(android.net.Uri.fromFile(java.io.File(path)))
-                                                        .setMediaId(song.id)
-                                                        .setMediaMetadata(metadataBuilder.build())
-                                                        .build()
-                                                    controller.controller?.setMediaItems(listOf(item))
-                                                    controller.controller?.prepare()
-                                                    controller.controller?.play()
-                                                }
-                                            }
-                                        }
-                                    },
-                                    onDelete = {
-                                        scope.launch {
-                                            val deleted = withContext(Dispatchers.IO) {
-                                                downloadRepository.delete(song.id)
-                                            }
-                                            if (deleted) {
-                                                downloads = downloads.filterNot { it.id == song.id }
-                                            } else {
-                                                deleteError = "Failed to delete ${song.title}"
-                                            }
-                                        }
+            items(items = downloads, key = { it.id }) { song ->
+                DownloadedSongCard(
+                    song = song,
+                    onPlay = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                val path = downloadRepository.localPath(song.id)
+                                if (path != null && controller?.connected == true) {
+                                    val metadataBuilder = MediaMetadata.Builder()
+                                        .setTitle(song.title)
+                                        .setArtist(song.artist)
+                                    song.thumbnailUrl?.let { url ->
+                                        metadataBuilder.setArtworkUri(Uri.parse(url))
                                     }
-                                )
+                                    val item = MediaItem.Builder()
+                                        .setUri(android.net.Uri.fromFile(java.io.File(path)))
+                                        .setMediaId(song.id)
+                                        .setMediaMetadata(metadataBuilder.build())
+                                        .build()
+                                    controller.controller?.setMediaItems(listOf(item))
+                                    controller.controller?.prepare()
+                                    controller.controller?.play()
+                                }
                             }
                         }
-                }
+                    },
+                    onDelete = {
+                        scope.launch {
+                            val deleted = withContext(Dispatchers.IO) {
+                                downloadRepository.delete(song.id)
+                            }
+                            if (deleted) {
+                                downloads = downloads.filterNot { it.id == song.id }
+                            } else {
+                                deleteError = "Failed to delete ${song.title}"
+                            }
+                        }
+                    }
+                )
+            }
+        }
 
         deleteError?.let { message ->
             item {

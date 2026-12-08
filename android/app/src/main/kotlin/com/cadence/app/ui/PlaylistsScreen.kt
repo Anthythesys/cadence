@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -57,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.produceState
 import com.cadence.app.config.SettingsStore
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -266,30 +268,29 @@ fun PlaylistsScreen(
                     }
                     }
                 } else {
-                    playlists.forEach { playlist ->
-                        item {
-                            PlaylistCard(
-                                playlist = playlist,
-                                onSelect = { selectedPlaylistId = playlist.id; showPlaylistSongs = true },
-                                onDelete = { confirmDeletePlaylist = playlist },
-                                onPickCover = { playlistId ->
-                                    pendingCoverPlaylistId = playlistId
-                                    coverPickerLauncher.launch("image/*")
-                                },
-                                onTogglePin = { playlistId, pinned ->
-                                    scope.launch {
-                                        val updated = withContext(Dispatchers.IO) {
-                                            playlists.map { p ->
-                                                if (p.id == playlistId) p.copy(pinned = pinned, updatedAt = System.currentTimeMillis()) else p
-                                            }
+                    items(playlists, key = { it.id }) { playlist ->
+                        PlaylistCard(
+                            playlist = playlist,
+                            onSelect = { selectedPlaylistId = playlist.id; showPlaylistSongs = true },
+                            onDelete = { confirmDeletePlaylist = playlist },
+                            onPickCover = { playlistId ->
+                                pendingCoverPlaylistId = playlistId
+                                coverPickerLauncher.launch("image/*")
+                            },
+                            onTogglePin = { playlistId, pinned ->
+                                scope.launch {
+                                    val updated = withContext(Dispatchers.IO) {
+                                        val mapped = playlists.map { p ->
+                                            if (p.id == playlistId) p.copy(pinned = pinned, updatedAt = System.currentTimeMillis()) else p
                                         }
-                                        playlistRepository.save(updated)
-                                        playlists = updated
-                                        noticeMessage.value = if (pinned) "Pinned to Speed Dial" else "Unpinned from Speed Dial"
+                                        playlistRepository.save(mapped)
+                                        mapped
                                     }
+                                    playlists = updated
+                                    noticeMessage.value = if (pinned) "Pinned to Speed Dial" else "Unpinned from Speed Dial"
                                 }
-                            )
-                        }
+                            }
+                        )
                     }
                 }
 
@@ -533,8 +534,13 @@ private fun PlaylistSongsScreen(
         context.getSharedPreferences("com.cadence.app.prefs", Context.MODE_PRIVATE)
     }
     var sortMode by remember { mutableStateOf(prefs.getString("playlist_sort_mode", "default") ?: "default") }
-    val sortedPlaylist = remember(revision, sortMode) {
-        app.playlistRepository.load().firstOrNull { it.id == playlistId }?.let { playlist ->
+    
+    // Load playlist off the main thread via produceState; updates when revision or sortMode changes
+    val sortedPlaylist by produceState<Playlist?>(null, revision, sortMode) {
+        val playlist = withContext(Dispatchers.IO) {
+            app.playlistRepository.load().firstOrNull { it.id == playlistId }
+        }
+        if (playlist != null) {
             val sortedSongs = when (sortMode) {
                 "genre" -> playlist.songs.sortedWith(
                     compareByDescending<PlaylistSong> { it.genre != null }
@@ -544,7 +550,9 @@ private fun PlaylistSongsScreen(
                 "artist" -> playlist.songs.sortedBy { it.artist }
                 else -> playlist.songs
             }
-            playlist.copy(songs = sortedSongs)
+            value = playlist.copy(songs = sortedSongs)
+        } else {
+            value = null
         }
     }
     // Use the sorted playlist songs directly
@@ -652,17 +660,15 @@ private fun PlaylistSongsScreen(
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        songs.forEach { song ->
-                            item {
-                                PlaylistSongCard(
-                                    song = song,
-                                    onAddToPlaylist = onAddSong,
-                                    onRemove = {
-                                        app.playlistRepository.removeSong(playlistId, it.id)
-                                        revision++
-                                    }
-                                )
-                            }
+                        items(songs, key = { it.id }) { song ->
+                            PlaylistSongCard(
+                                song = song,
+                                onAddToPlaylist = onAddSong,
+                                onRemove = {
+                                    app.playlistRepository.removeSong(playlistId, it.id)
+                                    revision++
+                                }
+                            )
                         }
                     }
                 }
@@ -755,7 +761,10 @@ private fun AddSongToPlaylistDialog(
 ) {
     var newPlaylistName by remember { mutableStateOf("") }
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
-    val playlists = remember { playlistRepository.load() }
+    
+    val playlists by produceState<List<Playlist>>(emptyList()) {
+        value = withContext(Dispatchers.IO) { playlistRepository.load() }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,

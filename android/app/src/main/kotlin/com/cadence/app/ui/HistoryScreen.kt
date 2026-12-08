@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.List
@@ -43,6 +44,8 @@ import com.cadence.app.recommend.ListeningHistory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 /**
  * History screen: show recent listening history.
@@ -115,10 +118,8 @@ fun HistoryScreen(
                         modifier = Modifier.fillMaxWidth().weight(1f),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        entries.forEach { entry ->
-                            item {
-                                HistoryCard(entry = entry)
-                            }
+                        items(items = entries, key = { "h_${it.trackId}_${it.timestamp}" }) { entry ->
+                            HistoryCard(entry = entry)
                         }
                     }
                 }
@@ -141,8 +142,8 @@ fun HistoryScreen(
  */
 @Composable
 private fun HistoryCard(entry: ListeningHistory.Entry) {
-    val timestamp = java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.US)
-        .format(java.util.Date(entry.timestamp))
+    val dateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.US) }
+    val timestamp = dateFormatter.format(java.util.Date(entry.timestamp))
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.padding(16.dp)) {
             Column(modifier = Modifier.weight(1f)) {

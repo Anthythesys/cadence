@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -44,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -85,6 +87,13 @@ fun LibraryScreen(
     var removeTrigger by remember { mutableStateOf<QueuedSong?>(null) }
     val downloadRepository: DownloadRepository = app.downloadRepository
     val playlistRepository: PlaylistRepository = app.playlistRepository
+
+    // Precompute downloaded IDs off the main thread to avoid per-row File.exists() in composition
+    val downloadedIds by produceState<Set<String>>(emptySet()) {
+        value = withContext(Dispatchers.IO) {
+            downloadRepository.load().map { it.id }.toSet()
+        }
+    }
 
     LaunchedEffect(Unit) {
         songs = withContext(Dispatchers.IO) {
@@ -255,18 +264,16 @@ fun LibraryScreen(
                 }
             }
         } else {
-            songs.forEach { song ->
-                item {
-                    QueuedSongCard(
-                        song = song,
-                        downloadRepository = downloadRepository,
-                        playlistRepository = playlistRepository,
-                        controller = controller,
-                        onAddToPlaylist = { addSongToPlaylist = it },
-                        onPlay = { queued -> playQueuedSong(queued, controller) },
-                        onRemove = { queued -> removeTrigger = queued }
-                    )
-                }
+            items(songs, key = { it.id }) { song ->
+                QueuedSongCard(
+                    song = song,
+                    downloadedIds = downloadedIds,
+                    playlistRepository = playlistRepository,
+                    controller = controller,
+                    onAddToPlaylist = { addSongToPlaylist = it },
+                    onPlay = { queued -> playQueuedSong(queued, controller) },
+                    onRemove = { queued -> removeTrigger = queued }
+                )
             }
         }
 
@@ -354,11 +361,11 @@ private fun playQueuedSong(
     mediaController.play()
 }
 
-/** Queued song card with offline badge from downloadRepository and Add to playlist action. */
+/** Queued song card with offline badge from downloadedIds set and Add to playlist action. */
 @Composable
 private fun QueuedSongCard(
     song: QueuedSong,
-    downloadRepository: DownloadRepository,
+    downloadedIds: Set<String>,
     playlistRepository: PlaylistRepository,
     controller: PlaybackController?,
     onAddToPlaylist: (QueuedSong) -> Unit,
@@ -366,7 +373,7 @@ private fun QueuedSongCard(
     onRemove: (QueuedSong) -> Unit = {}
 ) {
     val offline = song.needsResolution
-    val downloaded = downloadRepository.isDownloaded(song.id)
+    val downloaded = song.id in downloadedIds
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.padding(16.dp),
