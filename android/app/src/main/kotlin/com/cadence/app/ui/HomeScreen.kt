@@ -40,6 +40,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +64,9 @@ import com.cadence.app.recommend.MetadataRecommender
 import com.cadence.app.playback.QueuedSong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -72,12 +77,17 @@ private const val RECOMMENDATION_COUNT = 6
 
 /** Precomputed color palette for smart-mix tile backgrounds (resolved once, no Theme access). */
 @Composable
-private fun rememberSmartMixColors(): List<Color> = listOf(
-        MaterialTheme.colorScheme.primaryContainer,
-        MaterialTheme.colorScheme.secondaryContainer,
-        MaterialTheme.colorScheme.tertiaryContainer,
-        MaterialTheme.colorScheme.surfaceVariant
-    )
+private fun rememberSmartMixColors(): List<Color> {
+    val colorScheme = MaterialTheme.colorScheme
+    return remember(colorScheme) {
+        listOf(
+            colorScheme.primaryContainer,
+            colorScheme.secondaryContainer,
+            colorScheme.tertiaryContainer,
+            colorScheme.surfaceVariant
+        )
+    }
+}
 
 @Composable
 fun HomeScreen(
@@ -131,79 +141,81 @@ fun HomeScreen(
             inferenceError = detail?.ifEmpty { "Recommendation failed" } ?: "Recommendation failed"
         }
 
-        // Load home sections in parallel
-        val plResult = withContext(Dispatchers.IO) { runCatching { app.playlistRepository.load() } }
-        plResult.onSuccess { playlists = it }
+        // Load home sections in parallel (playlists, history, Spotify) with progressive rendering
+        coroutineScope {
+            val playlistsDeferred = async(Dispatchers.IO) {
+                runCatching { app.playlistRepository.load() }.onSuccess { playlists = it }
+            }
+            val historyDeferred = async(Dispatchers.IO) {
+                runCatching { app.history.recentEntries(20) }.onSuccess { historyEntries = it }
+            }
+            val spotifyDeferred = async(Dispatchers.IO) {
+                try {
+                    val prefs = context.getSharedPreferences("com.cadence.app.prefs", 0)
+                    val token = prefs.getString("spotify_access_token", "") ?: ""
 
-        val hResult = withContext(Dispatchers.IO) { runCatching { app.history.recentEntries(20) } }
-        hResult.onSuccess { historyEntries = it }
+                    if (token.isNotEmpty()) {
+                        val spotifyApi = app.spotifyApi
+                        val spotifyResolver = app.spotifyResolver
 
-        // Load Spotify library data for recommended mix
-        withContext(Dispatchers.IO) {
-            try {
-                val prefs = context.getSharedPreferences("com.cadence.app.prefs", 0)
-                val token = prefs.getString("spotify_access_token", "") ?: ""
+                        // Load liked tracks
+                        val likedResult = runCatching { spotifyApi.likedTracks(token) }
+                        val likedTracks = likedResult.getOrDefault(emptyList())
 
-                if (token.isNotEmpty()) {
-                    val spotifyApi = app.spotifyApi
-                    val spotifyResolver = app.spotifyResolver
+                        // Load playlist tracks
+                        val playlistsResult = runCatching { spotifyApi.playlists(token) }
+                        val playlistTracks = playlistsResult.getOrDefault(emptyList())
+                            .flatMap { playlist ->
+                                runCatching { spotifyApi.playlistTracks(token, playlist.id) }
+                                    .getOrDefault(emptyList())
+                            }
 
-                    // Load liked tracks
-                    val likedResult = runCatching { spotifyApi.likedTracks(token) }
-                    val likedTracks = likedResult.getOrDefault(emptyList())
+                        // Combine all tracks
+                        val allTracks = likedTracks + playlistTracks
 
-                    // Load playlist tracks
-                    val playlistsResult = runCatching { spotifyApi.playlists(token) }
-                    val playlistTracks = playlistsResult.getOrDefault(emptyList())
-                        .flatMap { playlist ->
-                            runCatching { spotifyApi.playlistTracks(token, playlist.id) }
-                                .getOrDefault(emptyList())
-                        }
-
-                    // Combine all tracks
-                    val allTracks = likedTracks + playlistTracks
-
-                    if (allTracks.isNotEmpty()) {
-                        // Build artist name -> artistId map from tracks
-                        val libraryArtistsByName = allTracks.associateBy(
-                            { it.artist },
-                            { it.artistId ?: "unknown" }
-                        )
-
-                        // Get artist genres for all artist IDs
-                        val artistIds = allTracks.mapNotNull { it.artistId }.toSet()
-                        val artistGenresById = runCatching {
-                            spotifyApi.artistGenres(token, artistIds)
-                        }.getOrDefault(emptyMap())
-
-                        // Build artistToGenre mapping
-                        val recommender = MetadataRecommender()
-                        val artistToGenre = recommender.artistToGenre(artistGenresById, libraryArtistsByName)
-
-                        // Build history artists list
-                        val historyArtists = historyEntries.mapNotNull { it.artist }
-
-                        // Get genre weights and recommend
-                        val genreWeights = recommender.genreWeights(historyArtists, artistToGenre)
-
-                        if (genreWeights.isNotEmpty()) {
-                            val recommendedTracks = recommender.recommend(
-                                tracks = allTracks,
-                                historyArtists = historyArtists,
-                                artistToGenre = artistToGenre,
-                                limit = 10
+                        if (allTracks.isNotEmpty()) {
+                            // Build artist name -> artistId map from tracks
+                            val libraryArtistsByName = allTracks.associateBy(
+                                { it.artist },
+                                { it.artistId ?: "unknown" }
                             )
 
-                            // Convert to Entries
-                            recommendedEntries = recommender.mixEntries(recommendedTracks)
+                            // Get artist genres for all artist IDs
+                            val artistIds = allTracks.mapNotNull { it.artistId }.toSet()
+                            val artistGenresById = runCatching {
+                                spotifyApi.artistGenres(token, artistIds)
+                            }.getOrDefault(emptyMap())
+
+                            // Build artistToGenre mapping
+                            val recommender = MetadataRecommender()
+                            val artistToGenre = recommender.artistToGenre(artistGenresById, libraryArtistsByName)
+
+                            // Build history artists list (use snapshot of historyEntries from historyDeferred)
+                            val historyArtists = historyEntries.mapNotNull { it.artist }
+
+                            // Get genre weights and recommend
+                            val genreWeights = recommender.genreWeights(historyArtists, artistToGenre)
+
+                            if (genreWeights.isNotEmpty()) {
+                                val recommendedTracks = recommender.recommend(
+                                    tracks = allTracks,
+                                    historyArtists = historyArtists,
+                                    artistToGenre = artistToGenre,
+                                    limit = 10
+                                )
+
+                                // Convert to Entries
+                                recommendedEntries = recommender.mixEntries(recommendedTracks)
+                            }
                         }
                     }
+                } catch (e: Exception) {
+                    // Fail gracefully - keep empty recommendedEntries
+                } finally {
+                    recommendedLoading = false
                 }
-            } catch (e: Exception) {
-                // Fail gracefully - keep empty recommendedEntries
-            } finally {
-                recommendedLoading = false
             }
+            awaitAll(playlistsDeferred, historyDeferred, spotifyDeferred)
         }
 
         sectionsLoading = false
@@ -220,13 +232,16 @@ fun HomeScreen(
     val smartMixColors = rememberSmartMixColors()
 
     // Stable callbacks to avoid recomposition on every scroll
-    val onRefreshCallback = remember { onRefresh }
+    val onRefreshCallback = rememberUpdatedState(onRefresh)
+
+    // Shared IO scope for play callbacks (avoids leaks on rotation)
+    val playScope = rememberCoroutineScope()
 
     // playEntryListCallback - handles Spotify track resolution
     val playEntryListCallback = remember(controller) {
         { entries: List<ListeningHistory.Entry> ->
             if (entries.isEmpty()) return@remember
-            CoroutineScope(Dispatchers.IO).launch {
+            playScope.launch(Dispatchers.IO) {
                 val mediaItems = entries.map { entry ->
                     val meta = MediaMetadata.Builder()
                         .setTitle(entry.title ?: "Unknown")
@@ -261,7 +276,7 @@ fun HomeScreen(
     val playPlaylistSongsCallback = remember(controller) {
         { songs: List<PlaylistSong> ->
             if (songs.isEmpty()) return@remember
-            CoroutineScope(Dispatchers.IO).launch {
+            playScope.launch(Dispatchers.IO) {
                 val mediaItems = songs.map { song ->
                     val uri: android.net.Uri = if (song.localUri != null) {
                         android.net.Uri.fromFile(File(song.localUri!!))
@@ -303,7 +318,7 @@ fun HomeScreen(
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Recommended for you", style = MaterialTheme.typography.titleMedium,
                       modifier = Modifier.weight(1f))
-                OutlinedButton(onClick = onRefreshCallback, enabled = !loading) {
+                OutlinedButton(onClick = onRefreshCallback.value, enabled = !loading) {
                     Icon(Icons.Default.Refresh, contentDescription = null,
                           modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(6.dp))

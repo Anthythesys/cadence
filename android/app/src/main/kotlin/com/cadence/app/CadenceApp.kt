@@ -18,11 +18,15 @@ import com.cadence.app.source.YouTubeMusicBackend
 import com.cadence.app.source.YouTubeSearch
 import com.cadence.app.source.spotify.SpotifyApi
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import kotlinx.serialization.json.Json
 import java.io.File
 
 /** Application class exposing lazily-initialized core components. */
-class CadenceApp : Application() {
+class CadenceApp : Application(), ImageLoaderFactory {
 
     companion object {
         @Volatile private var instance: CadenceApp? = null
@@ -32,6 +36,18 @@ class CadenceApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(100L * 1024 * 1024)
+                    .build()
+            }
+            .build()
     }
 
     private val json by lazy { Json { ignoreUnknownKeys = true } }

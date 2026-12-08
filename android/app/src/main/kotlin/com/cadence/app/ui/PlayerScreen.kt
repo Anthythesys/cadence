@@ -90,8 +90,6 @@ fun PlayerScreen(
     val currentTitle = controller?.currentTitle
     val currentArtist = controller?.currentArtist
     val currentArtworkUri = controller?.currentArtworkUri
-    val currentPositionMs = controller?.currentPositionMs
-    val durationMs = controller?.durationMs
     val isPlaying = controller?.isPlaying
     val connected = controller?.connected
 
@@ -177,8 +175,6 @@ fun PlayerScreen(
                     PlayerContent(
                         currentTitle = currentTitle,
                         currentArtist = currentArtist,
-                        currentPositionMs = currentPositionMs,
-                        durationMs = durationMs,
                         isPlaying = isPlaying,
                         controller = controller,
                         sleepTimerMinutes = sleepTimerMinutes,
@@ -235,8 +231,6 @@ fun PlayerScreen(
                 PlayerContent(
                     currentTitle = currentTitle,
                     currentArtist = currentArtist,
-                    currentPositionMs = currentPositionMs,
-                    durationMs = durationMs,
                     isPlaying = isPlaying,
                     controller = controller,
                     sleepTimerMinutes = sleepTimerMinutes,
@@ -262,13 +256,35 @@ fun PlayerScreen(
     }
 }
 
+// Seek bar isolated in its own composable so only it recomposes on position updates (every 500 ms)
+@Composable
+private fun PositionSlider(
+    controller: PlaybackController?,
+    modifier: Modifier = Modifier
+) {
+    val currentPositionMs = controller?.currentPositionMs
+    val durationMs = controller?.durationMs
+
+    if (durationMs != null && durationMs > 0) {
+        Slider(
+            value = (currentPositionMs?.toFloat() ?: 0f) / (durationMs?.toFloat() ?: 1f),
+            onValueChange = { fraction ->
+                val ms = (fraction * (durationMs ?: 0)).toLong()
+                controller?.seekTo(ms)
+            },
+            modifier = modifier.fillMaxWidth(),
+            colors = SliderDefaults.colors(
+                thumbColor = MaterialTheme.colorScheme.primary,
+            )
+        )
+    }
+}
+
 // Extracted content to avoid duplication between portrait/landscape
 @Composable
 private fun PlayerContent(
     currentTitle: String?,
     currentArtist: String?,
-    currentPositionMs: Long?,
-    durationMs: Long?,
     isPlaying: Boolean?,
     controller: PlaybackController?,
     sleepTimerMinutes: Int,
@@ -298,20 +314,8 @@ private fun PlayerContent(
         )
     }
 
-    // Seek bar
-    if (durationMs != null && durationMs > 0) {
-        Slider(
-            value = (currentPositionMs?.toFloat() ?: 0f) / (durationMs?.toFloat() ?: 1f),
-            onValueChange = { fraction ->
-                val ms = (fraction * (durationMs ?: 0)).toLong()
-                controller?.seekTo(ms)
-            },
-            modifier = Modifier.fillMaxWidth(),
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-            )
-        )
-    }
+    // Seek bar - isolated recomposition
+    PositionSlider(controller = controller)
 
     // Controls row
     Row(
