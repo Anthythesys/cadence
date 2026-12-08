@@ -70,10 +70,21 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-
-internal val FIRST_LAUNCH_SEED = intArrayOf(0, 1, 2, 3, 4, 5, 6)
+import kotlin.math.min
 
 private const val RECOMMENDATION_COUNT = 6
+
+/** Number of candidate slots in the ONNX model (n_tracks from manifest.json). */
+private const val MODEL_TRACK_COUNT = 64
+
+/**
+ * Deterministically maps a string trackId to a model slot index [0, MODEL_TRACK_COUNT).
+ * Uses hashCode to ensure stable assignment across app runs.
+ * The model has 64 candidate slots (n_tracks=64) and this hash bucketing is a stable assignment.
+ */
+private fun trackIdToSlot(trackId: String): Int {
+    return (trackId.hashCode() and 0x7fffffff) % MODEL_TRACK_COUNT
+}
 
 /** Precomputed color palette for smart-mix tile backgrounds (resolved once, no Theme access). */
 @Composable
@@ -100,7 +111,7 @@ fun HomeScreen(
     val context = LocalContext.current
     var modelStatus by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
-    var suggestions by remember { mutableStateOf<List<Int>?>(null) }
+    var recommendedTracks by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
     var inferenceError by remember { mutableStateOf<String?>(null) }
     var queuedSongs by remember { mutableStateOf<List<QueuedSong>>(emptyList()) }
 
@@ -111,7 +122,7 @@ fun HomeScreen(
     }
     var sectionsLoading by remember { mutableStateOf(false) }
 
-    // Recommended smart mix state
+    // Recommended smart mix state (Spotify-based)
     var recommendedEntries by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
     var recommendedLoading by remember { mutableStateOf(false) }
 
@@ -122,21 +133,83 @@ fun HomeScreen(
         sectionsLoading = true
         recommendedLoading = true
 
-        val result = withContext(Dispatchers.Default) {
+        val ranker = app.rankerRunner
+        val candidatePoolResult = withContext(Dispatchers.Default) {
             runCatching {
-                val ranker = app.rankerRunner
-                val recent = app.history.recent(10)
-                val seed = if (recent.isEmpty()) FIRST_LAUNCH_SEED else recent
-                ranker.topK(seed, RECOMMENDATION_COUNT)
+                // Build candidate pool from recent history + playlist songs (deduped by trackId)
+                val recentEntries = app.history.recentEntries(50)
+                val playlistSongs = playlists.flatMap { it.songs }
+
+                // Wrap playlist songs as Entry objects
+                val playlistEntries = playlistSongs.map { song ->
+                    ListeningHistory.Entry(
+                        trackId = song.id,
+                        completedMs = 0,
+                        timestamp = 0,
+                        title = song.title,
+                        artist = song.artist,
+                        thumbnailUrl = song.thumbnailUrl
+                    )
+                }
+
+                // Combine and deduplicate by trackId (keep the most recent entry if duplicate)
+                val allEntries = (recentEntries + playlistEntries).distinctBy { it.trackId }
+
+                // Filter out any with null trackId (shouldn't happen, but just in case)
+                allEntries.filter { it.trackId.isNotEmpty() }
             }
         }
+
+        val result = withContext(Dispatchers.Default) {
+            runCatching {
+                // Map pool tracks to model slots (0..63) and take newest ~10 as seed
+                val candidatePool = candidatePoolResult.getOrNull() ?: emptyList()
+                val seedEntries = candidatePool.takeLast(10).distinctBy { it.trackId }
+                val seedSlots = seedEntries.map { trackIdToSlot(it.trackId) }.toIntArray()
+                val rankedSlots = ranker.topK(seedSlots, RECOMMENDATION_COUNT)
+
+                // Map ranked slots back to real pool tracks
+                if (candidatePool.isEmpty() || rankedSlots.isEmpty()) {
+                    emptyList()
+                } else {
+                    // Group pool tracks by slot id
+                    val tracksBySlot = candidatePool.groupBy { trackIdToSlot(it.trackId) }
+                    
+                    // For each ranked slot, pick 1-2 distinct tracks preferring non-seed tracks
+                    val resultEntries = mutableListOf<ListeningHistory.Entry>()
+                    val seedTrackIds = seedEntries.map { it.trackId }.toSet()
+                    
+                    for (slot in rankedSlots) {
+                        val slotTracks = tracksBySlot[slot] ?: emptyList()
+                        if (slotTracks.isEmpty()) continue
+                        
+                        // Prefer tracks not in seed set
+                        val nonSeed = slotTracks.filter { it.trackId !in seedTrackIds }
+                        val available = if (nonSeed.isNotEmpty()) nonSeed else slotTracks
+                        
+                        // Take up to 2 tracks per slot to ensure diversity
+                        val toTake = minOf(2, available.size)
+                        resultEntries.addAll(available.take(toTake))
+                        
+                        // Stop when we have enough recommendations (up to ~6-8)
+                        if (resultEntries.size >= 8) break
+                    }
+                    
+                    resultEntries
+                }
+            }
+        }
+
         loading = false
         if (result.isSuccess) {
             modelStatus = 1
-            suggestions = result.getOrNull()
+            recommendedTracks = result.getOrNull() ?: emptyList()
+            // Also update recommendedEntries for backward compatibility with SmartMixTile
+            recommendedEntries = recommendedTracks
         } else {
             modelStatus = -1
-            suggestions = null
+            recommendedTracks = emptyList()
+            recommendedEntries = emptyList()
             val detail = result.exceptionOrNull()?.message
             inferenceError = detail?.ifEmpty { "Recommendation failed" } ?: "Recommendation failed"
         }
@@ -265,9 +338,12 @@ fun HomeScreen(
                         .build()
                 }
 
-                controller.controller?.setMediaItems(mediaItems)
-                controller.controller?.prepare()
-                controller.controller?.play()
+                // MediaController methods MUST be called on main thread
+                withContext(Dispatchers.Main) {
+                    controller.controller?.setMediaItems(mediaItems)
+                    controller.controller?.prepare()
+                    controller.controller?.play()
+                }
             }
         }
     }
@@ -297,9 +373,12 @@ fun HomeScreen(
                     MediaItem.Builder().setUri(uri).setMediaMetadata(meta.build()).build()
                 }
 
-                controller.controller?.setMediaItems(mediaItems)
-                controller.controller?.prepare()
-                controller.controller?.play()
+                // MediaController methods MUST be called on main thread
+                withContext(Dispatchers.Main) {
+                    controller.controller?.setMediaItems(mediaItems)
+                    controller.controller?.prepare()
+                    controller.controller?.play()
+                }
             }
         }
     }
@@ -343,16 +422,16 @@ fun HomeScreen(
             inferenceError?.let { msg ->
                 item { RecommendationErrorCard(msg) }
             }
-            suggestions?.let { ids ->
-                if (ids.isEmpty()) {
-                    item {
-                        Text("No more recommendations right now — play a few tracks and try again.",
-                              style = MaterialTheme.typography.bodyMedium,
-                              color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+            if (recommendedTracks.isEmpty()) {
+                item {
+                    Text("Play a few tracks to get recommendations",
+                          style = MaterialTheme.typography.bodyMedium,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                items(ids, key = { trackId -> "rec_$trackId" }) { trackId ->
-                    RecommendationCard(rank = ids.indexOf(trackId) + 1, trackId = trackId)
+            } else {
+                items(recommendedTracks, key = { entry -> "rec_${entry.trackId}" }) { entry ->
+                    RecentPlayedRow(entry = entry,
+                        onClick = { playEntryListCallback(listOf(entry)) })
                 }
             }
         }
@@ -529,26 +608,6 @@ private fun HeroCard(modelStatus: Int) {
 }
 
 @Composable
-private fun RecommendationCard(rank: Int, trackId: Int) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Track #$trackId", style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.height(2.dp))
-                Text("Rank #$rank", style = MaterialTheme.typography.bodySmall,
-                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.size(12.dp))
-            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-                Text("#$rank", style = MaterialTheme.typography.labelLarge,
-                     color = MaterialTheme.colorScheme.onPrimaryContainer,
-                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-            }
-        }
-    }
-}
-
-@Composable
 private fun RecommendationErrorCard(message: String) {
     ElevatedCard(modifier = Modifier.fillMaxWidth(),
                  colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
@@ -594,17 +653,17 @@ private fun NowPlayingCard(songs: List<QueuedSong>, controller: PlaybackControll
                         }
                     }
                 }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { controller.play() }, enabled = connected && !isPlaying) { Text("Play") }
+                    OutlinedButton(onClick = { controller.pause() }, enabled = connected && isPlaying) { Text("Pause") }
+                    OutlinedButton(onClick = { controller.next() }, enabled = connected) { Text("Next") }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(if (connected) "Ready" else "Connecting to player…",
+                     style = MaterialTheme.typography.labelSmall,
+                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { controller.play() }, enabled = connected && !isPlaying) { Text("Play") }
-                OutlinedButton(onClick = { controller.pause() }, enabled = connected && isPlaying) { Text("Pause") }
-                OutlinedButton(onClick = { controller.next() }, enabled = connected) { Text("Next") }
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(if (connected) "Ready" else "Connecting to player…",
-                 style = MaterialTheme.typography.labelSmall,
-                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -615,7 +674,7 @@ internal fun formatDuration(ms: Int): String {
     return String.format("%d:%02d", totalSeconds / 60, totalSeconds % 60)
 }
 
-// ── Section composables ──────────────────────────────────────────────
+// ── Section composables ────────────────────────────────────────────
 
 @Composable
 private fun SmartMixTile(
