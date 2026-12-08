@@ -623,6 +623,7 @@ private fun PlaylistSongsScreen(
     Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
         ) {
             // Compact header: the app-level top bar already shows the tab title,
@@ -673,9 +674,8 @@ private fun PlaylistSongsScreen(
             }
                 if (songs.isEmpty()) {
                     Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(Icons.Default.List, contentDescription = null, modifier = Modifier.size(48.dp))
                         Spacer(Modifier.height(12.dp))
@@ -684,11 +684,10 @@ private fun PlaylistSongsScreen(
                         Text("Add songs from search or local library")
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(songs, key = { it.id }) { song ->
+                    // Eager list inside the screen's verticalScroll (a nested
+                    // LazyColumn would be measured with infinite height).
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        songs.forEach { song ->
                             PlaylistSongCard(
                                 song = song,
                                 onAddToPlaylist = onAddSong,
