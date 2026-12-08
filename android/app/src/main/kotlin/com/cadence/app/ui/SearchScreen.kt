@@ -133,19 +133,6 @@ fun SearchScreen(
         }
     }
 
-    fun addToQueue(hit: SearchHit) {
-        keyboardController?.hide()
-        scope.launch {
-            val added = withContext(Dispatchers.IO) {
-                runCatching { appendHitToQueue(app, hit) }.getOrDefault(false)
-            }
-            notice = when {
-                !added -> "Couldn't add to the queue"
-                else -> "Added \"${hit.title}\" to the queue"
-            }
-        }
-    }
-
     /** Build a playable MediaItem from a hit (shared by every play path). */
     fun mediaItemFor(hit: SearchHit): MediaItem {
         val metadataBuilder = MediaMetadata.Builder()
@@ -157,6 +144,27 @@ fun SearchScreen(
             .setMediaId(hit.id)
             .setMediaMetadata(metadataBuilder.build())
             .build()
+    }
+
+    fun addToQueue(hit: SearchHit) {
+        keyboardController?.hide()
+        scope.launch {
+            var added = false
+            withContext(Dispatchers.IO) {
+                added = runCatching { appendHitToQueue(app, hit) }.getOrDefault(false)
+            }
+            // Also append to the live player so the queue tab and the player agree.
+            // Controller calls MUST happen on the main thread.
+            if (added && controller.connected) {
+                withContext(Dispatchers.Main) {
+                    controller.controller?.addMediaItem(mediaItemFor(hit))
+                }
+            }
+            notice = when {
+                !added -> "Couldn't add to the queue"
+                else -> "Added \"${hit.title}\" to the queue"
+            }
+        }
     }
 
     fun playHit(hit: SearchHit) {

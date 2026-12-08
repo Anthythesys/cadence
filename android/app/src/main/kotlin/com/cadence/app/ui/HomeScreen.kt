@@ -311,10 +311,30 @@ fun HomeScreen(
     val playScope = rememberCoroutineScope()
 
     // playEntryListCallback - handles Spotify track resolution
+    // Also enqueues the entries so they become the queue immediately
     val playEntryListCallback = remember(controller) {
         { entries: List<ListeningHistory.Entry> ->
             if (entries.isEmpty()) return@remember
             playScope.launch(Dispatchers.IO) {
+                // Persist the played list to the queue repo first (blocking IO),
+                // so the Queue tab shows it immediately. Spotify entries were
+                // already resolved to a playable video id above, so they need no
+                // further resolution; YouTube ids must be resolved by the player.
+                val queuedSongs = entries.map { entry ->
+                    val trackId = entry.trackId
+                    val spotify = trackId.startsWith("spotify:")
+                    QueuedSong(
+                        id = trackId,
+                        title = entry.title ?: "Unknown",
+                        artist = entry.artist ?: "Unknown Artist",
+                        durationMs = 0,
+                        localUri = null,
+                        needsResolution = !spotify,
+                        source = if (spotify) "spotify" else "youtube"
+                    )
+                }
+                app.queueRepository.replaceAll(queuedSongs, 0, 0L)
+
                 val mediaItems = entries.map { entry ->
                     val meta = MediaMetadata.Builder()
                         .setTitle(entry.title ?: "Unknown")
@@ -349,10 +369,32 @@ fun HomeScreen(
     }
 
     // playPlaylistSongsCallback - handles Spotify track resolution
+    // Also enqueues the playlist songs so they become the queue immediately
     val playPlaylistSongsCallback = remember(controller) {
         { songs: List<PlaylistSong> ->
             if (songs.isEmpty()) return@remember
             playScope.launch(Dispatchers.IO) {
+                // Persist the played list to the queue repo first (blocking IO),
+                // so the Queue tab shows it immediately. PlaylistSong already
+                // carries its own source/resolution flags — keep them as-is.
+                app.queueRepository.replaceAll(
+                    songs.map { song ->
+                        QueuedSong(
+                            id = song.id,
+                            title = song.title,
+                            artist = song.artist,
+                            durationMs = song.durationMs,
+                            localUri = song.localUri,
+                            // PlaylistSong has no needsResolution field; an online track
+                            // (no local file) is exactly the one that needs resolving.
+                            needsResolution = song.localUri == null,
+                            source = song.source
+                        )
+                    },
+                    0,
+                    0L
+                )
+
                 val mediaItems = songs.map { song ->
                     val uri: android.net.Uri = if (song.localUri != null) {
                         android.net.Uri.fromFile(File(song.localUri!!))
