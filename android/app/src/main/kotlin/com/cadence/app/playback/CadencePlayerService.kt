@@ -66,7 +66,7 @@ class CadencePlayerService : MediaLibraryService() {
 
     // Loudness (LUFS) of each resolved stream, keyed by video id. Populated lazily by
     // the ResolvingDataSource.Resolver after a successful resolve; consumed by
-    // [applyVolumeNormalization] on item transitions. A null entry means "no loudness
+    // applyVolumeNormalization on item transitions. A null entry means "no loudness
     // metadata" and disables normalization for that item (we never store a null value —
     // absence from the map is the "unknown" signal).
     private val loudnessDbMap = java.util.concurrent.ConcurrentHashMap<String, Double>()
@@ -78,11 +78,25 @@ class CadencePlayerService : MediaLibraryService() {
     // listener can record the PREVIOUS item when it completed (reason == AUTO).
     private var lastMediaItem: MediaItem? = null
 
+    // Real-time queue index & position kept in sync with the player timeline.
+    private var queueIndex = 0
+    private var queuePositionMs = 0L
+    private var playlistItemCount = 0
+
     private val playerListener = object : Player.Listener {
         // Guard against duplicate history records for the same media item.
         private var lastRecordedMediaId: String? = null
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // Track real-time queue index + position as the timeline moves.
+            player?.let { exoPlayer ->
+                val currentItem = exoPlayer.currentMediaItem
+                if (currentItem != null) {
+                    queueIndex = exoPlayer.currentMediaItemIndex.coerceIn(0, (exoPlayer.mediaItemCount - 1).coerceAtLeast(0))
+                    queuePositionMs = exoPlayer.currentPosition
+                }
+            }
+
             // When the transition reason is AUTO, [lastMediaItem] is the item that
             // just finished (the player has already moved to [mediaItem]).
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
@@ -102,6 +116,9 @@ class CadencePlayerService : MediaLibraryService() {
             lastMediaItem = mediaItem
             // Re-apply volume for the newly active item (loudness may now be known).
             applyVolumeNormalization()
+
+            // Auto-queue: if enabled and we're near the end, fill from local pool.
+            attemptAutoQueue()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -196,7 +213,7 @@ class CadencePlayerService : MediaLibraryService() {
         player?.setVolume(gain)
     }
 
-// Record playback history safely on the IO dispatcher.
+    // Record playback history safely on the IO dispatcher.
     private fun recordHistory(
         trackId: String,
         completedMs: Long,
@@ -215,7 +232,84 @@ class CadencePlayerService : MediaLibraryService() {
         }
     }
 
-private fun buildPlayer(streamResolver: ResilientStreamResolver): ExoPlayer {
+    /**
+     * If autoQueueEnabled and remaining items are within queueLookahead of the end,
+     * append picks from the app's local pool (recentEntries + playlist songs not already
+     * in the queue) up to the lookahead count. Only logs at debug level.
+     */
+    private fun attemptAutoQueue() {
+        if (settings?.autoQueueEnabled != true) return
+        val player = this.player ?: return
+        val queueRepo = CadenceApp.getInstance(this)?.queueRepository
+        queueRepo?.let { repo ->
+            val loaded = repo.load()
+            val (state, songs) = loaded ?: return
+            // Get current playlist size from player
+            val currentMediaItem = player.currentMediaItem
+            val itemsCount = if (currentMediaItem != null) 1 else playlistItemCount
+            // Calculate remaining items in queue not yet played
+            val remaining = songs.size - itemsCount.coerceIn(0, songs.size)
+            val lookahead = settings?.queueLookahead ?: 5
+            if (remaining > lookahead) return // we still have buffer
+            // Determine the current video id for dedup when mapping from mediaId/uri
+            val currentVideoId = player.currentMediaItem?.mediaId ?: ""
+            val videoIdClean = if (currentVideoId.startsWith("app://")) {
+                currentVideoId.substring(6)
+            } else currentVideoId
+            // Build candidate pool: recent history entries + playlist songs not in queue
+            val app = CadenceApp.getInstance(this)
+            val recentEntries = app?.history?.recentEntries(50) ?: emptyList()
+            val playlistSongs = app?.playlistRepository?.load() ?: emptyList()
+            // Build pool of candidate QueuedSongs from pool that aren't already in queue
+            val existingIds = songs.map { it.id }
+            val candidates = mutableListOf<QueuedSong>()
+            // Add recent history entries not already in queue
+            for (entry in recentEntries) {
+                if (!existingIds.contains(entry.trackId)) {
+                    candidates.add(QueuedSong(
+                        id = entry.trackId,
+                        title = entry.title ?: "",
+                        artist = entry.artist ?: "",
+                        durationMs = 0, // ListeningHistory.Entry has no durationMs; use 0 for unknown
+                        localUri = null,
+                        needsResolution = true,
+                        source = "youtube"
+                    ))
+                }
+            }
+            // Add playlist songs not already in queue
+            for (playlist in playlistSongs) {
+                for (ps in playlist.songs) {
+                    if (!existingIds.contains(ps.id)) {
+                        candidates.add(QueuedSong(
+                            id = ps.id,
+                            title = ps.title,
+                            artist = ps.artist,
+                            durationMs = ps.durationMs,
+                            localUri = ps.localUri,
+                            needsResolution = ps.localUri == null,
+                            source = ps.source
+                        ))
+                    }
+                }
+            }
+            // Limit to lookahead count
+            val needed = (lookahead - itemsCount.coerceIn(0, songs.size)).coerceIn(0, candidates.size)
+            val toAdd = candidates.take(needed)
+            if (toAdd.isNotEmpty()) {
+                Log.d(tag, "Auto-queue adding ${toAdd.size} songs (remaining ${remaining})")
+                // Start from current end index + 1
+                val newIndex = state.index + songs.size
+                repo.replaceAll(
+                    songs + toAdd,
+                    currentIndex = newIndex,
+                    positionMs = state.positionMs
+                )
+            }
+        }
+    }
+
+    private fun buildPlayer(streamResolver: ResilientStreamResolver): ExoPlayer {
         val httpFactory = DefaultHttpDataSource.Factory().apply {
             setUserAgent("Cadence/1.0")
         }
@@ -311,10 +405,12 @@ private fun buildPlayer(streamResolver: ResilientStreamResolver): ExoPlayer {
         val startPositionMs = state?.positionMs?.takeIf { it >= 0L } ?: 0L
         exoPlayer.setMediaItems(items, startIndex, startPositionMs)
         exoPlayer.prepare()
-        exoPlayer.play()
+        // Do NOT auto-play on cold start; respect user intent.
+        // User explicitly pressing play will start playback.
         // Seed the "previous item" pointer so the first natural completion is
         // recorded too (onMediaItemTransition fires only on transitions).
         lastMediaItem = items[startIndex]
+        playlistItemCount = items.size
     }
 
     /**

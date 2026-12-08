@@ -15,7 +15,9 @@ data class QueuedSong(
     val durationMs: Int,
     /** Null or empty means online / unresolved. Set for local-only tracks. */
     val localUri: String?,
-    val needsResolution: Boolean = false
+    val needsResolution: Boolean = false,
+    /** Source platform (youtube, spotify, local, etc.) */
+    val source: String = "youtube"
 )
 
 /** Persistent queue state. */
@@ -56,9 +58,58 @@ class QueueRepository(
         f.writeText(json.encodeToString(jsonArr))
     }
 
-    fun clear() {
+    /** Append a song if not already present (dedup by id). */
+    fun enqueue(song: QueuedSong) {
+        val pair = load() ?: return // empty queue → just have the song become the state
+        val (state, songs) = pair
+        if (songs.any { it.id == song.id }) return // dedup
+        val updatedSongs = songs + song
+        val newIndex = coerceIndex(state.index, updatedSongs.size)
+        save(state.copy(index = newIndex), updatedSongs)
+    }
+
+    /** Remove a song by id, adjusting index if needed. */
+    fun remove(id: String) {
+        val pair = load() ?: return
+        val (state, songs) = pair
+        val filtered = songs.filterNot { it.id == id }
+        val newIndex = coerceIndex(state.index, filtered.size)
+        save(state.copy(index = newIndex, positionMs = 0L), filtered)
+    }
+
+    /** Reorder song from → to, persisting the new order. */
+    fun move(from: Int, to: Int) {
+        val pair = load() ?: return
+        val (state, songs) = pair
+        if (from < 0 || from >= songs.size || to < 0 || to >= songs.size) return
+        // Create mutable copy, remove from 'from', insert at 'to'
+        var mutableSongs = songs.toMutableList()
+        val removed = mutableSongs.removeAt(from)
+        // Clamp 'to' to valid range [0, size-1] (after removal, size is original-1)
+        val safeTo = kotlin.math.max(0, kotlin.math.min(to, mutableSongs.size - 1))
+        mutableSongs.add(safeTo, removed)
+        val newIndex = coerceIndex(state.index - if (state.index > from) 1 else 0, mutableSongs.size)
+        save(state.copy(index = newIndex), mutableSongs)
+    }
+
+    /** Replace the entire queue with [items], starting at [currentIndex] with offset [positionMs]. */
+    fun replaceAll(items: List<QueuedSong>, currentIndex: Int, positionMs: Long) {
+        val state = QueueState(items = items, index = coerceIndex(currentIndex, items.size), positionMs = positionMs)
+        save(state, items)
+    }
+
+    /** Empty the queue and persist (deletes the file). */
+    fun clearQueue() {
         File(dir, "queue.json").delete()
     }
 
+    /** Alias for clearQueue() for backwards compatibility with existing callers. */
+    fun clear() = clearQueue()
+
     fun hasSavedState(): Boolean = File(dir, "queue.json").exists()
+
+    /** Coerce [idx] into valid range for [maxSize], returning 0 if maxSize is 0. */
+    private fun coerceIndex(idx: Int, maxSize: Int): Int {
+        return if (maxSize <= 0) 0 else kotlin.math.max(0, kotlin.math.min(idx, maxSize - 1))
+    }
 }
