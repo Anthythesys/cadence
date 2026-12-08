@@ -5,6 +5,7 @@ package com.cadence.app.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,6 +38,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +51,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.cadence.app.CadenceApp
 import com.cadence.app.config.AppSettings
 import com.cadence.app.config.SettingsStore
@@ -91,6 +95,29 @@ fun SettingsScreen(
     var themeMode by remember { mutableStateOf(SettingsStore.load(prefs).themeMode) }
     var isSyncing by remember { mutableStateOf(false) }
     var lastSyncSummary by remember { mutableStateOf<String?>(null) }
+
+    // Refresh Spotify fields when returning from OAuth flow (lifecycle ON_RESUME)
+    val activity = (LocalContext.current as? ComponentActivity)
+    DisposableEffect(Unit) {
+        if (activity != null) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    val freshSettings = SettingsStore.load(prefs)
+                    // Only update Spotify-related fields to avoid clobbering in-progress edits
+                    settings = settings.copy(
+                        spotifyClientId = freshSettings.spotifyClientId,
+                        spotifyAccessToken = freshSettings.spotifyAccessToken
+                    )
+                }
+            }
+            activity.lifecycle.addObserver(observer)
+            onDispose {
+                activity.lifecycle.removeObserver(observer)
+            }
+        } else {
+            onDispose {}
+        }
+    }
 
     // Theme mode change callback — updates MainActivity theme immediately
     fun applyThemeMode(newMode: String) {
