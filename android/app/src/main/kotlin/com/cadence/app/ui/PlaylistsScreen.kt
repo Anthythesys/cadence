@@ -83,6 +83,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+import androidx.compose.material3.CircularProgressIndicator
+
 /**
  * Playlists screen: lists playlists, lets the user create, export, import,
  * view and play playlist songs, and download all online songs in a playlist.
@@ -528,6 +530,7 @@ private fun PlaylistSongsScreen(
     var revision by remember { mutableIntStateOf(0) }
     var downloading by remember { mutableStateOf<Boolean>(false) }
     var downloadError by remember { mutableStateOf<String?>(null) }
+    var loaded by remember { mutableStateOf(false) }
     
     // Sort mode persisted in prefs
     val prefs = remember {
@@ -554,17 +557,39 @@ private fun PlaylistSongsScreen(
         } else {
             value = null
         }
+        loaded = true
     }
-    // Use the sorted playlist songs directly
+    // "Playlist not found" navigation only after the async load has resolved
+    LaunchedEffect(sortedPlaylist, loaded) {
+        if (!loaded && sortedPlaylist == null) {
+            // Still loading — do nothing; the placeholder is shown above
+            return@LaunchedEffect
+        }
+        // Load has completed; if playlist is still null, navigate back
+        if (sortedPlaylist == null) {
+            onBack()
+        }
+    }
+
+    // Loading placeholder shown while the async IO load hasn't resolved yet
+    if (!loaded) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(48.dp))
+            Spacer(Modifier.height(12.dp))
+            Text("Loading playlist…")
+        }
+        return@PlaylistSongsScreen
+    }
+    
     val songs = sortedPlaylist?.songs ?: emptyList()
     
     val onSortModeChange = { newMode: String ->
         sortMode = newMode
         prefs.edit().putString("playlist_sort_mode", newMode).apply()
-    }
-    if (sortedPlaylist == null) {
-        onBack()
-        return
     }
 
     val onDownloadAll: () -> Unit = {
