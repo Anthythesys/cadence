@@ -56,6 +56,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.cadence.app.CadenceApp
 import com.cadence.app.config.AppSettings
 import com.cadence.app.config.SettingsStore
+import com.cadence.app.config.normalizePreferences
 import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.data.PlaylistSong
 import com.cadence.app.source.spotify.SpotifyApi
@@ -72,6 +73,33 @@ import java.util.Random
 private const val PREFERENCES_FILE = "com.cadence.app.prefs"
 
 private val AUDIO_QUALITIES = listOf("low", "medium", "high", "lossless")
+
+/**
+ * One selectable genre chip. [label] is what the user sees; [keys] are the lowercase
+ * values persisted to settings (a single chip can match more than one real genre,
+ * e.g. "Ambient/Chill" covers both "ambient" and "chill").
+ */
+private data class GenreChoice(val label: String, val keys: List<String>)
+
+/** Fixed mainstream genre set offered in Settings → Listening Preferences. */
+private val PREFERRED_GENRE_CHOICES = listOf(
+    GenreChoice("Pop", listOf("pop")),
+    GenreChoice("Rock", listOf("rock")),
+    GenreChoice("Hip-Hop", listOf("hip hop", "hiphop", "rap", "pop rap", "hip hop rap")),
+    GenreChoice("R&B", listOf("r&b", "rnb", "r n b", "contemporary r&b")),
+    GenreChoice("Electronic", listOf("electronic", "electro", "electronica", "edm")),
+    GenreChoice("Dance", listOf("dance", "dance pop", "club")),
+    GenreChoice("Jazz", listOf("jazz")),
+    GenreChoice("Classical", listOf("classical")),
+    GenreChoice("Country", listOf("country")),
+    GenreChoice("Folk", listOf("folk")),
+    GenreChoice("Indie", listOf("indie", "indie pop", "indie rock")),
+    GenreChoice("Latin", listOf("latin", "latin pop", "reggaeton")),
+    GenreChoice("Metal", listOf("metal", "heavy metal", "metalcore")),
+    GenreChoice("Blues", listOf("blues")),
+    GenreChoice("Reggae", listOf("reggae")),
+    GenreChoice("Ambient/Chill", listOf("ambient", "chill", "chillout", "lo-fi"))
+)
 
 /**
  * Settings tab: controls for all [AppSettings] knobs plus the 6 new player/UX settings.
@@ -315,6 +343,17 @@ fun SettingsScreen(
                     persist(settings.copy(audioQuality = it))
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+            }
+        }
+
+        item {
+            SectionHeader("Listening Preferences")
+        }
+        item {
+            SettingsCard {
+                ListeningPreferencesCard(settings = settings) { new ->
+                    persist(new)
+                }
             }
         }
 
@@ -688,6 +727,153 @@ private fun SettingQualityRow(
                     label = { Text(quality) }
                 )
             }
+        }
+    }
+}
+
+/**
+ * Preferred-genre chips plus add/remove preferred artists.
+ *
+ * Persists [AppSettings.preferredArtists] / [AppSettings.preferredGenres] as
+ * normalized (trimmed + lowercased) strings via [onPersist]; empty inputs are
+ * dropped and duplicates collapsed so the recommender matches deterministically.
+ */
+@Composable
+private fun ListeningPreferencesCard(
+    settings: AppSettings,
+    onPersist: (AppSettings) -> Unit
+) {
+    var artistDraft by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp)
+    ) {
+        Text(
+            text = "Preferred genres",
+            style = MaterialTheme.typography.titleSmall
+        )
+        Text(
+            text = "Tracks in these genres are boosted in Home recommendations",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        PREFERRED_GENRE_CHOICES.chunked(4).forEach { rowChoices ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                rowChoices.forEach { choice ->
+                    FilterChip(
+                        selected = choice.keys.any { it in settings.preferredGenres },
+                        onClick = {
+                            val selected = choice.keys.any { it in settings.preferredGenres }
+                            val updated = if (selected) {
+                                settings.preferredGenres - choice.keys.toSet()
+                            } else {
+                                settings.preferredGenres + choice.keys
+                            }
+                            onPersist(
+                                settings.copy(preferredGenres = normalizePreferences(updated))
+                            )
+                        },
+                        label = { Text(choice.label) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        HorizontalDivider()
+
+        Text(
+            text = "Preferred artists",
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(top = 16.dp)
+        )
+        Text(
+            text = if (settings.preferredArtists.isEmpty()) {
+                "Add artists you love to shape recommendations"
+            } else {
+                "Tracks by these artists are boosted in Home recommendations"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = artistDraft,
+                onValueChange = { artistDraft = it },
+                label = { Text("Artist name") },
+                placeholder = { Text("e.g. Daft Punk") },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                )
+            )
+            FilledTonalButton(
+                onClick = {
+                    if (artistDraft.isNotBlank()) {
+                        onPersist(
+                            settings.copy(
+                                preferredArtists = normalizePreferences(
+                                    settings.preferredArtists + artistDraft
+                                )
+                            )
+                        )
+                        artistDraft = ""
+                    }
+                },
+                enabled = artistDraft.isNotBlank()
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Add")
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+
+        // Removable chips (rows) for each saved preferred artist
+        settings.preferredArtists.forEach { artist ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = artist,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = {
+                        onPersist(
+                            settings.copy(
+                                preferredArtists = settings.preferredArtists.filterNot { it == artist }
+                            )
+                        )
+                    }
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "Remove $artist",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            HorizontalDivider(Modifier.padding(horizontal = 8.dp))
         }
     }
 }

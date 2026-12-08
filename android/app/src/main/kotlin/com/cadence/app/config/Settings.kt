@@ -33,7 +33,10 @@ data class AppSettings(
     val downloadWifiOnly: Boolean = true,
     // --- Spotify integration (defaults keep old JSON loadable) ---
     val spotifyClientId: String = "",
-    val spotifyAccessToken: String = ""
+    val spotifyAccessToken: String = "",
+    // --- Listening preferences (defaulted so existing pref blobs load unchanged) ---
+    val preferredArtists: List<String> = emptyList(),
+    val preferredGenres: List<String> = emptyList()
 )
 
 private const val KEY_SETTINGS = "com.cadence.app.settings"
@@ -54,3 +57,14 @@ object SettingsStore {
         prefs.putString(KEY_SETTINGS, json.encodeToString(settings))
     }
 }
+
+/**
+ * Normalize a user-entered preference token: trim and lowercase so "  Daft Punk " and
+ * "daft punk" compare equal. Blank tokens are dropped and duplicates removed (first wins).
+ * Keeps the persisted list stable and deterministic.
+ */
+fun normalizePreference(raw: String): String = raw.trim().lowercase()
+
+/** Normalize a whole preference list: trim/lowercase, drop blanks, de-duplicate, keep order. */
+fun normalizePreferences(values: List<String>): List<String> =
+    values.map { normalizePreference(it) }.filter { it.isNotEmpty() }.distinct()

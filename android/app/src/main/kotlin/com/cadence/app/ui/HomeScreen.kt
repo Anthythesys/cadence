@@ -56,6 +56,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import coil.compose.AsyncImage
 import com.cadence.app.CadenceApp
+import com.cadence.app.config.SettingsStore
 import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistSong
 import com.cadence.app.playback.PlaybackController
@@ -84,6 +85,27 @@ private const val MODEL_TRACK_COUNT = 64
  */
 private fun trackIdToSlot(trackId: String): Int {
     return (trackId.hashCode() and 0x7fffffff) % MODEL_TRACK_COUNT
+}
+
+/**
+ * Does this Home candidate entry match the user's listening preferences?
+ *
+ * Preference lists must already be normalized (trimmed + lowercased) — see
+ * [com.cadence.app.config.normalizePreferences].
+ *
+ * YouTube-only history and playlists carry no genre metadata, so [poolArtistToGenre] is
+ * usually empty; the preferred-ARTIST match through the entry's artist name then always
+ * applies, and the genre match kicks in as soon as a genre source is supplied.
+ */
+private fun entryMatchesPreferences(
+    entry: ListeningHistory.Entry,
+    poolArtistToGenre: Map<String, String>,
+    preferredArtists: List<String>,
+    preferredGenres: List<String>
+): Boolean {
+    if (MetadataRecommender.isPreferredArtist(entry.artist, preferredArtists)) return true
+    val genre = poolArtistToGenre[entry.artist ?: ""]
+    return genre != null && preferredGenres.contains(genre)
 }
 
 /** Precomputed color palette for smart-mix tile backgrounds (resolved once, no Theme access). */
@@ -133,6 +155,12 @@ fun HomeScreen(
         sectionsLoading = true
         recommendedLoading = true
 
+        // Listening preferences from the same prefs blob Settings writes
+        val prefs = context.getSharedPreferences("com.cadence.app.prefs", 0)
+        val savedSettings = SettingsStore.load(prefs)
+        val preferredArtists = savedSettings.preferredArtists
+        val preferredGenres = savedSettings.preferredGenres
+
         val ranker = app.rankerRunner
         val candidatePoolResult = withContext(Dispatchers.Default) {
             runCatching {
@@ -175,26 +203,43 @@ fun HomeScreen(
                     // Group pool tracks by slot id
                     val tracksBySlot = candidatePool.groupBy { trackIdToSlot(it.trackId) }
                     
-                    // For each ranked slot, pick 1-2 distinct tracks preferring non-seed tracks
+                    // For each ranked slot, pick 1-2 distinct tracks:
+                    // preference matches first, then non-seed tracks, then any track.
                     val resultEntries = mutableListOf<ListeningHistory.Entry>()
                     val seedTrackIds = seedEntries.map { it.trackId }.toSet()
-                    
+
                     for (slot in rankedSlots) {
                         val slotTracks = tracksBySlot[slot] ?: emptyList()
                         if (slotTracks.isEmpty()) continue
-                        
+
+                        // Pool entries (history + playlists) carry no genre metadata,
+                        // so matching falls back to the preferred-artist name match.
+                        val preferred = slotTracks.filter {
+                            entryMatchesPreferences(
+                                entry = it,
+                                poolArtistToGenre = emptyMap(),
+                                preferredArtists = preferredArtists,
+                                preferredGenres = preferredGenres
+                            )
+                        }
                         // Prefer tracks not in seed set
+                        val preferredNonSeed = preferred.filter { it.trackId !in seedTrackIds }
                         val nonSeed = slotTracks.filter { it.trackId !in seedTrackIds }
-                        val available = if (nonSeed.isNotEmpty()) nonSeed else slotTracks
-                        
+                        val available = when {
+                            preferredNonSeed.isNotEmpty() -> preferredNonSeed
+                            preferred.isNotEmpty() -> preferred
+                            nonSeed.isNotEmpty() -> nonSeed
+                            else -> slotTracks
+                        }
+
                         // Take up to 2 tracks per slot to ensure diversity
                         val toTake = minOf(2, available.size)
                         resultEntries.addAll(available.take(toTake))
-                        
+
                         // Stop when we have enough recommendations (up to ~6-8)
                         if (resultEntries.size >= 8) break
                     }
-                    
+
                     resultEntries
                 }
             }
@@ -224,7 +269,6 @@ fun HomeScreen(
             }
             val spotifyDeferred = async(Dispatchers.IO) {
                 try {
-                    val prefs = context.getSharedPreferences("com.cadence.app.prefs", 0)
                     val token = prefs.getString("spotify_access_token", "") ?: ""
 
                     if (token.isNotEmpty()) {
@@ -266,14 +310,19 @@ fun HomeScreen(
                             // Build history artists list (use snapshot of historyEntries from historyDeferred)
                             val historyArtists = historyEntries.mapNotNull { it.artist }
 
-                            // Get genre weights and recommend
+                            // Get genre weights and recommend (preference-aware)
                             val genreWeights = recommender.genreWeights(historyArtists, artistToGenre)
 
-                            if (genreWeights.isNotEmpty()) {
+                            if (genreWeights.isNotEmpty() ||
+                                preferredArtists.isNotEmpty() ||
+                                preferredGenres.isNotEmpty()
+                            ) {
                                 val recommendedTracks = recommender.recommend(
                                     tracks = allTracks,
                                     historyArtists = historyArtists,
                                     artistToGenre = artistToGenre,
+                                    preferredArtists = preferredArtists,
+                                    preferredGenres = preferredGenres,
                                     limit = 10
                                 )
 
