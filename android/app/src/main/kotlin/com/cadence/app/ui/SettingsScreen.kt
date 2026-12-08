@@ -305,6 +305,12 @@ fun SettingsScreen(
                     checked = settings.enableLockScreenControls
                 ) { persist(settings.copy(enableLockScreenControls = it)) }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                SettingSwitchRow(
+                    label = "Lyrics",
+                    subtitle = "Fetch lyric text from LRCLIB",
+                    checked = settings.lyricsEnabled
+                ) { persist(settings.copy(lyricsEnabled = it)) }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 SettingQualityRow(selected = settings.audioQuality) {
                     persist(settings.copy(audioQuality = it))
                 }

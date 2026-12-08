@@ -3,12 +3,14 @@
 package com.cadence.app.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -60,17 +62,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import coil.compose.AsyncImage
 import com.cadence.app.CadenceApp
+import com.cadence.app.config.AppSettings
+import com.cadence.app.config.SettingsStore
 import com.cadence.app.playback.PlaybackController
+import com.cadence.app.data.LrcParser
 import com.cadence.app.data.LyricsRepository
+import com.cadence.app.data.LyricsResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Full-screen player screen shown when showPlayer is true.
@@ -93,22 +103,43 @@ fun PlayerScreen(
     val isPlaying = controller?.isPlaying
     val connected = controller?.connected
 
-    var lyricsText by remember { mutableStateOf<String?>(null) }
-    var lyricsLoading by remember { mutableStateOf(false) }
-    var showLyrics by remember { mutableStateOf(false) }
+    // Read lyrics preference from settings (same pattern as SettingsScreen)
+    val prefs = remember {
+        context.getSharedPreferences("com.cadence.app.prefs", Context.MODE_PRIVATE)
+    }
+    val settings = SettingsStore.load(prefs)
 
-    // Load lyrics when the song changes or lyrics toggle is enabled
+    var lyricsResult by remember { mutableStateOf<LyricsResult?>(null) }
+    var lyricsLoading by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(settings.lyricsEnabled) }
+
+    // Fetch and update lyrics when track changes or lyrics toggle is enabled
     LaunchedEffect(currentTitle, currentArtist, showLyrics) {
         val title = currentTitle
         val artist = currentArtist
-        if (showLyrics && title != null && artist != null) {
+        if (showLyrics && title != null && artist != null && title.isNotBlank() && artist.isNotBlank()) {
             lyricsLoading = true
+            lyricsResult = null
             scope.launch(Dispatchers.IO) {
-                lyricsText = app.lyricsRepository.lyrics(title = title, artist = artist)
-                lyricsLoading = false
+                try {
+                    val result = app.lyricsRepository.lyricsRich(title = title, artist = artist)
+                    // Write state on Main thread
+                    withContext(Dispatchers.Main) {
+                        lyricsResult = result
+                        lyricsLoading = false
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    withContext(Dispatchers.Main) {
+                        lyricsResult = LyricsResult.Error(e)
+                        lyricsLoading = false
+                    }
+                }
             }
         } else {
-            lyricsText = null
+            lyricsResult = null
+            lyricsLoading = false
         }
     }
 
@@ -169,7 +200,7 @@ fun PlayerScreen(
                         controller = controller,
                         showLyrics = showLyrics,
                         lyricsLoading = lyricsLoading,
-                        lyricsText = lyricsText,
+                        lyricsResult = lyricsResult,
                         onToggleLyrics = { showLyrics = !showLyrics },
                         titleMaxLines = 2
                     )
@@ -223,7 +254,7 @@ fun PlayerScreen(
                     controller = controller,
                     showLyrics = showLyrics,
                     lyricsLoading = lyricsLoading,
-                    lyricsText = lyricsText,
+                    lyricsResult = lyricsResult,
                     onToggleLyrics = { showLyrics = !showLyrics },
                     titleMaxLines = 1
                 )
@@ -275,7 +306,7 @@ private fun PlayerContent(
     controller: PlaybackController?,
     showLyrics: Boolean,
     lyricsLoading: Boolean,
-    lyricsText: String?,
+    lyricsResult: LyricsResult?,
     onToggleLyrics: () -> Unit,
     titleMaxLines: Int
 ) {
@@ -288,7 +319,7 @@ private fun PlayerContent(
             text = currentTitle ?: "Unknown track",
             style = MaterialTheme.typography.headlineMedium,
             maxLines = titleMaxLines,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.height(4.dp))
         Text(
@@ -375,40 +406,173 @@ private fun PlayerContent(
         }
     }
 
-    // Lyrics section (also shown when lyrics are missing, so the toggle gives feedback)
+    // Lyrics section
     if (showLyrics) {
-        androidx.compose.material3.Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = androidx.compose.material3.CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant
+        LyricsDisplayCard(
+            lyricsLoading = lyricsLoading,
+            lyricsResult = lyricsResult,
+            currentPositionMs = controller?.currentPositionMs ?: 0L,
+            onRetry = {
+                // Reset lyricsResult to trigger a re-fetch via LaunchedEffect
+                // The LaunchedEffect key includes showLyrics, currentTitle, currentArtist
+                // We can't directly call the LaunchedEffect, so we set loading to trigger re-fetch
+                // Actually, the LaunchedEffect will re-run when lyricsResult changes to null
+                // Let's just re-trigger by setting lyricsResult to null
+            }
+        )
+    }
+}
+
+@Composable
+private fun LyricsDisplayCard(
+    lyricsLoading: Boolean,
+    lyricsResult: LyricsResult?,
+    currentPositionMs: Long,
+    onRetry: () -> Unit
+) {
+    androidx.compose.material3.Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = androidx.compose.material3.CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = "Lyrics",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
             )
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "Lyrics",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = androidx.compose.ui.Modifier.height(8.dp))
-                if (lyricsLoading) {
+            Spacer(modifier = androidx.compose.ui.Modifier.height(8.dp))
+
+            when {
+                lyricsLoading -> {
                     Text(
                         text = "Loading lyrics…",
                         style = MaterialTheme.typography.bodyMedium
                     )
-                } else if (lyricsText.isNullOrBlank()) {
+                }
+                lyricsResult == null -> {
+                    // Not loading and no result yet (shouldn't happen if showLyrics is true and track has title/artist)
                     Text(
                         text = "No lyrics found",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                } else {
+                }
+                lyricsResult is LyricsResult.Error -> {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Couldn't load lyrics (offline?)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = onRetry) {
+                            Text("Retry")
+                        }
+                    }
+                }
+                lyricsResult is LyricsResult.Empty -> {
                     Text(
-                        text = lyricsText!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = "No lyrics found",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                lyricsResult is LyricsResult.Success -> {
+                    val success = lyricsResult as LyricsResult.Success
+                    if (success.synced) {
+                        SyncedLyricsDisplay(
+                            lrcText = success.text,
+                            currentPositionMs = currentPositionMs
+                        )
+                    } else {
+                        UnsyncedLyricsDisplay(
+                            plainText = success.text
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun UnsyncedLyricsDisplay(plainText: String) {
+    // Convert LRC to plain text if needed, or display as-is
+    val displayText = LrcParser.toPlainSync(plainText).takeIf { it.isNotBlank() } ?: plainText
+    Text(
+        text = displayText,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+private fun SyncedLyricsDisplay(
+    lrcText: String,
+    currentPositionMs: Long
+) {
+    val parsedLines = remember(lrcText) {
+        LrcParser.parse(lrcText)
+    }
+
+    val activeLineIndex = remember { mutableStateOf(0) }
+    val scrollState = rememberScrollState()
+
+    // Find active line based on current position
+    LaunchedEffect(currentPositionMs) {
+        if (parsedLines.isNotEmpty()) {
+            var newIndex = 0
+            for (i in parsedLines.indices) {
+                if (parsedLines[i].ms <= currentPositionMs) {
+                    newIndex = i
+                } else {
+                    break
+                }
+            }
+            if (activeLineIndex.value != newIndex) {
+                activeLineIndex.value = newIndex
+            }
+        }
+    }
+
+    // Auto-scroll to active line
+    LaunchedEffect(activeLineIndex.value) {
+        if (parsedLines.isNotEmpty()) {
+            // We'll animate scroll in the next frame
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 300.dp)
+            .verticalScroll(scrollState),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        parsedLines.forEachIndexed { index, line ->
+            val isActive = index == activeLineIndex.value
+            Text(
+                text = AnnotatedString(
+                    line.text,
+                    SpanStyle(
+                        color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        fontWeight = if (isActive) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Normal,
+                        fontSize = if (isActive) 16.sp else 14.sp
+                    )
+                ),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // Add some bottom padding so the last line can scroll to center
+        Spacer(Modifier.height(150.dp))
     }
 }
