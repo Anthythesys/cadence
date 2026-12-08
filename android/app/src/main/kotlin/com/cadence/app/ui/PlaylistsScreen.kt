@@ -211,6 +211,20 @@ fun PlaylistsScreen(
         pendingAddSong = song
     }
 
+    // The playlist detail REPLACES the list. Composed as a sibling of a
+    // fillMaxSize() LazyColumn it would be laid out with zero size behind the
+    // list (composed but never visible or hittable), so "View songs" would do
+    // nothing. The two screens are therefore mutually exclusive via if/else.
+    val selectedId = selectedPlaylistId
+    if (showPlaylistSongs && selectedId != null) {
+        PlaylistSongsScreen(
+            app = app,
+            controller = controller,
+            playlistId = selectedId,
+            onBack = { showPlaylistSongs = false; selectedPlaylistId = null },
+            onAddSong = addSongToPlaylistDialog
+        )
+    } else {
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -297,6 +311,7 @@ fun PlaylistsScreen(
                 }
 
     }
+    } // end: list is hidden while the playlist detail is showing
 
     // Dialogs live OUTSIDE the LazyColumn: an item is only composed while it is
     // on-screen, so dialogs placed in an off-screen item never render at all.
@@ -316,18 +331,6 @@ fun PlaylistsScreen(
                         onTextChange = { importText = it },
                         onSubmit = onImportSubmit,
                         onCancel = { showImportDialog = false }
-                    )
-                }
-
-                // Playlist songs screen
-                val selectedId = selectedPlaylistId
-                if (showPlaylistSongs && selectedId != null) {
-                    PlaylistSongsScreen(
-                        app = app,
-                        controller = controller,
-                        playlistId = selectedId,
-                        onBack = { showPlaylistSongs = false; selectedPlaylistId = null },
-                        onAddSong = addSongToPlaylistDialog
                     )
                 }
 
