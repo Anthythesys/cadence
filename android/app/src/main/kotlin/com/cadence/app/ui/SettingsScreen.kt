@@ -56,6 +56,7 @@ import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.data.PlaylistSong
 import com.cadence.app.source.spotify.SpotifyApi
 import com.cadence.app.source.spotify.SpotifyTrack
+import com.cadence.app.ui.SpotifyAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -294,6 +295,21 @@ fun SettingsScreen(
                     value = clientId,
                     onValueChange = { clientId = it },
                     label = { Text("Spotify Client ID") },
+                    placeholder = { Text("e.g. 4f2a...32 hex chars") },
+                    supportingText = {
+                        Column {
+                            Text(
+                                text = "From developer.spotify.com/dashboard",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Not a URL — this is your 32‑char client ID",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
@@ -302,6 +318,12 @@ fun SettingsScreen(
                         keyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
                         imeAction = androidx.compose.ui.text.input.ImeAction.Done
                     )
+                )
+                Text(
+                    text = "Redirect URI (register in dashboard): ${SpotifyAuth.SPOTIFY_REDIRECT_URI}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 TextButton(
@@ -671,7 +693,7 @@ private fun startSpotifyOAuth(
     editor.putString("spotify_oauth_state", state)
     editor.putString("spotify_oauth_verifier", codeVerifier)
     editor.apply()
-    val redirectUri = Uri.encode("cadence://spotify-callback")
+    val redirectUri = Uri.encode(SpotifyAuth.SPOTIFY_REDIRECT_URI)
     val url = buildString {
         append("https://accounts.spotify.com/authorize?response_type=code")
         append("&client_id=").append(Uri.encode(clientId))

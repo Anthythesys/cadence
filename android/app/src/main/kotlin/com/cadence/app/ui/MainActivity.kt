@@ -72,6 +72,7 @@ import coil.compose.AsyncImage
 import com.cadence.app.CadenceApp
 import com.cadence.app.config.SettingsStore
 import com.cadence.app.playback.PlaybackController
+import com.cadence.app.ui.SpotifyAuth
 
 private const val PREFERENCES_FILE = "com.cadence.app.prefs"
 
@@ -225,7 +226,7 @@ private fun MainActivity.exchangeSpotifyCode(code: String, verifier: String) {
             val body = FormBody.Builder()
                 .add("grant_type", "authorization_code")
                 .add("code", code)
-                .add("redirect_uri", "cadence://spotify-callback")
+                .add("redirect_uri", SpotifyAuth.SPOTIFY_REDIRECT_URI)
                 .add("client_id", clientId)
                 .add("code_verifier", verifier)
                 .build()
