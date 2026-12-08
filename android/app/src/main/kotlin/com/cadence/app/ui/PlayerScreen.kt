@@ -93,7 +93,6 @@ fun PlayerScreen(
     val isPlaying = controller?.isPlaying
     val connected = controller?.connected
 
-    var sleepTimerMinutes by remember { mutableIntStateOf(0) }
     var lyricsText by remember { mutableStateOf<String?>(null) }
     var lyricsLoading by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
@@ -110,15 +109,6 @@ fun PlayerScreen(
             }
         } else {
             lyricsText = null
-        }
-    }
-
-    // Sleep timer chips
-    LaunchedEffect(sleepTimerMinutes) {
-        if (sleepTimerMinutes > 0) {
-            controller?.setSleepTimer(sleepTimerMinutes)
-            // Reset after setting
-            sleepTimerMinutes = 0
         }
     }
 
@@ -177,8 +167,6 @@ fun PlayerScreen(
                         currentArtist = currentArtist,
                         isPlaying = isPlaying,
                         controller = controller,
-                        sleepTimerMinutes = sleepTimerMinutes,
-                        onSleepTimerChange = { sleepTimerMinutes = it },
                         showLyrics = showLyrics,
                         lyricsLoading = lyricsLoading,
                         lyricsText = lyricsText,
@@ -233,8 +221,6 @@ fun PlayerScreen(
                     currentArtist = currentArtist,
                     isPlaying = isPlaying,
                     controller = controller,
-                    sleepTimerMinutes = sleepTimerMinutes,
-                    onSleepTimerChange = { sleepTimerMinutes = it },
                     showLyrics = showLyrics,
                     lyricsLoading = lyricsLoading,
                     lyricsText = lyricsText,
@@ -287,8 +273,6 @@ private fun PlayerContent(
     currentArtist: String?,
     isPlaying: Boolean?,
     controller: PlaybackController?,
-    sleepTimerMinutes: Int,
-    onSleepTimerChange: (Int) -> Unit,
     showLyrics: Boolean,
     lyricsLoading: Boolean,
     lyricsText: String?,
@@ -339,15 +323,23 @@ private fun PlayerContent(
     }
 
     // Sleep timer chips row
+    val timerRemaining = controller?.sleepTimerRemainingMs ?: 0L
+    val armedMinutes = if (timerRemaining > 0) ((timerRemaining + 59999) / 60000).toInt() else 0
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Center
     ) {
         listOf("Off", "15", "30", "60").forEach { label ->
             val minutes = if (label == "Off") 0 else label.toInt()
-            val selected = sleepTimerMinutes == minutes
+            val selected = armedMinutes == minutes
             Card(
-                onClick = { onSleepTimerChange(minutes) },
+                onClick = {
+                    if (minutes == 0) {
+                        controller?.cancelSleepTimer()
+                    } else {
+                        controller?.setSleepTimer(minutes)
+                    }
+                },
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
@@ -363,7 +355,6 @@ private fun PlayerContent(
     }
 
     // Sleep timer countdown + lyrics toggle
-    val timerRemaining = controller?.sleepTimerRemainingMs ?: 0L
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Center,

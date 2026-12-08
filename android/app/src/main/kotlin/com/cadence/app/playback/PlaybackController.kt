@@ -54,6 +54,10 @@ class PlaybackController {
                 _currentPositionMs.value = c.currentPosition.coerceAtLeast(0L)
                 _durationMs.value = c.duration.coerceAtLeast(0L)
             }
+            // Update sleep timer countdown while armed
+            if (sleepTimerEndsAtMs > 0L) {
+                _sleepTimerRemainingMs.value = sleepTimerRemainingMsValue()
+            }
             mainHandler.postDelayed(this, TICKER_INTERVAL_MS)
         }
     }
