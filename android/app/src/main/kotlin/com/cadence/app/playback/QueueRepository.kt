@@ -17,7 +17,13 @@ data class QueuedSong(
     val localUri: String?,
     val needsResolution: Boolean = false,
     /** Source platform (youtube, spotify, local, etc.) */
-    val source: String = "youtube"
+    val source: String = "youtube",
+    /**
+     * Artwork URL for list rows (History / Queue). Null/blank falls back to the
+     * placeholder those rows already show. Defaults to null so queue.json files
+     * written before artwork was persisted still load.
+     */
+    val thumbnailUrl: String? = null
 )
 
 /** Persistent queue state. */
