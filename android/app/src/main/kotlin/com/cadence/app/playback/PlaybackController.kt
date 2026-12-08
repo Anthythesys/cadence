@@ -34,6 +34,8 @@ class PlaybackController {
     private val _currentPositionMs = mutableLongStateOf(0L)
     private val _durationMs = mutableLongStateOf(0L)
     private val _sleepTimerRemainingMs = mutableLongStateOf(0L)
+    private val _shuffleEnabled = mutableStateOf(false)
+    private val _repeatMode = mutableStateOf(Player.REPEAT_MODE_OFF)
 
     val connected: Boolean get() = _connected.value
     val isPlaying: Boolean get() = _isPlaying.value
@@ -43,6 +45,8 @@ class PlaybackController {
     val currentPositionMs: Long get() = _currentPositionMs.value
     val durationMs: Long get() = _durationMs.value
     val sleepTimerRemainingMs: Long get() = _sleepTimerRemainingMs.value
+    val shuffleEnabled: Boolean get() = _shuffleEnabled.value
+    val repeatMode: Int get() = _repeatMode.value
 
     var controller: MediaController? = null
         private set
@@ -109,6 +113,23 @@ class PlaybackController {
     fun next() { controller?.seekToNextMediaItem() }
     fun previous() { controller?.seekToPreviousMediaItem() }
     fun seekTo(ms: Long) { controller?.seekTo(ms) }
+    // MediaController must be touched on the main thread; the same null-safe
+    // `controller?.` pattern as the other transport helpers, via mainHandler.
+    fun setShuffle(enabled: Boolean) {
+        mainHandler.post { controller?.setShuffleModeEnabled(enabled) }
+    }
+
+    /** Cycles OFF -> ALL -> ONE -> OFF, mirroring the player's own repeat mode. */
+    fun cycleRepeatMode() {
+        mainHandler.post {
+            val next = when (_repeatMode.value) {
+                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            }
+            controller?.repeatMode = next
+        }
+    }
 
     /**
      * [minutes] == 0 cancels; otherwise pauses playback [minutes] minutes from now.
@@ -159,6 +180,16 @@ class PlaybackController {
             _isPlaying.value = isPlaying
         }
 
+        // Mirror shuffle/repeat so the UI follows the player even when it was
+        // changed elsewhere (service restore, notification controls, ...).
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            _shuffleEnabled.value = shuffleModeEnabled
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            _repeatMode.value = repeatMode
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             val c = controller ?: return
             _durationMs.value = c.duration.coerceAtLeast(0L)
@@ -175,6 +206,8 @@ class PlaybackController {
         }
         _currentPositionMs.value = c.currentPosition.coerceAtLeast(0L)
         _durationMs.value = c.duration.coerceAtLeast(0L)
+        _shuffleEnabled.value = c.shuffleModeEnabled
+        _repeatMode.value = c.repeatMode
         if (sleepTimerEndsAtMs > 0L) _sleepTimerRemainingMs.value = sleepTimerRemainingMsValue()
     }
 

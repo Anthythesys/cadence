@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.media3.common.Player
 import com.cadence.app.ui.CadenceIcons
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Card
@@ -59,6 +60,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -351,6 +358,59 @@ private fun PlayerContent(
         IconButton(onClick = { controller?.next() }) {
             Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Next")
         }
+        // Shuffle button
+        val shuffleEnabled = controller?.shuffleEnabled == true
+        IconButton(onClick = { controller?.setShuffle(!shuffleEnabled) }) {
+            Icon(
+                imageVector = ShuffleIcon,
+                contentDescription = if (shuffleEnabled) "Shuffle on" else "Shuffle off",
+                tint = if (shuffleEnabled) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+        }
+        // Repeat button
+        val repeatMode = controller?.repeatMode
+        val repeatActive = repeatMode != Player.REPEAT_MODE_OFF
+        val repeatTint = if (repeatActive) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        val repeatDescription = when (repeatMode) {
+            Player.REPEAT_MODE_ALL -> "Repeat all"
+            Player.REPEAT_MODE_ONE -> "Repeat one"
+            else -> "Repeat off"
+        }
+        IconButton(onClick = { controller?.cycleRepeatMode() }) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = RepeatIcon,
+                    contentDescription = repeatDescription,
+                    tint = repeatTint
+                )
+                if (repeatMode == Player.REPEAT_MODE_ONE) {
+                    // RepeatOne is not in material-icons-core: badge the glyph with a "1".
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(13.dp)
+                            .background(MaterialTheme.colorScheme.surface, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "1",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.sp,
+                            color = repeatTint,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
     }
 
     // Sleep timer chips row
@@ -576,3 +636,84 @@ private fun SyncedLyricsDisplay(
         Spacer(Modifier.height(150.dp))
     }
 }
+/**
+ * Shuffle / repeat glyphs drawn as local vectors, in the same spirit as
+ * [CadenceIcons]: material-icons-core ships neither [Shuffle] nor [Repeat], and
+ * adding material-icons-extended for two icons is not worth the APK size.
+ * Both are stroked outlines in a 24x24 viewport, tinted by their caller like any
+ * other icon.
+ */
+private val ShuffleIcon: ImageVector = ImageVector.Builder(
+    name = "Shuffle",
+    defaultWidth = 24.dp,
+    defaultHeight = 24.dp,
+    viewportWidth = 24f,
+    viewportHeight = 24f
+).apply {
+    path(
+        fill = null,
+        fillAlpha = 1f,
+        stroke = SolidColor(Color.Black),
+        strokeAlpha = 1f,
+        strokeLineWidth = 2f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+        strokeLineMiter = 4f,
+        pathFillType = PathFillType.NonZero
+    ) {
+        // top right corner + diagonal
+        moveTo(16f, 3f)
+        lineTo(21f, 3f)
+        lineTo(21f, 8f)
+        moveTo(4f, 20f)
+        lineTo(21f, 3f)
+        // bottom right corner + diagonal
+        moveTo(21f, 16f)
+        lineTo(21f, 21f)
+        lineTo(16f, 21f)
+        moveTo(15f, 15f)
+        lineTo(21f, 21f)
+        // left side stems
+        moveTo(4f, 4f)
+        lineTo(9f, 9f)
+    }
+}.build()
+
+private val RepeatIcon: ImageVector = ImageVector.Builder(
+    name = "Repeat",
+    defaultWidth = 24.dp,
+    defaultHeight = 24.dp,
+    viewportWidth = 24f,
+    viewportHeight = 24f
+).apply {
+    path(
+        fill = null,
+        fillAlpha = 1f,
+        stroke = SolidColor(Color.Black),
+        strokeAlpha = 1f,
+        strokeLineWidth = 2f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+        strokeLineMiter = 4f,
+        pathFillType = PathFillType.NonZero
+    ) {
+        // top right arrow head
+        moveTo(17f, 1f)
+        lineTo(21f, 5f)
+        lineTo(17f, 9f)
+        // top loop: up the left stem, round the corner, along the top
+        moveTo(3f, 11f)
+        verticalLineTo(9f)
+        arcTo(4f, 4f, 0f, false, true, 7f, 5f)
+        lineTo(21f, 5f)
+        // bottom left arrow head
+        moveTo(7f, 23f)
+        lineTo(3f, 19f)
+        lineTo(7f, 15f)
+        // bottom loop: down the right stem, round the corner, back along the bottom
+        moveTo(21f, 13f)
+        verticalLineTo(15f)
+        arcTo(4f, 4f, 0f, false, true, 17f, 19f)
+        lineTo(3f, 19f)
+    }
+}.build()
