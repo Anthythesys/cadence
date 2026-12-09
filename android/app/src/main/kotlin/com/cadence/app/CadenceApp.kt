@@ -7,6 +7,7 @@ import com.cadence.app.data.DownloadRepository
 import com.cadence.app.data.LikedSongsRepository
 import com.cadence.app.data.LyricsRepository
 import com.cadence.app.data.PlaylistRepository
+import com.cadence.app.data.ThumbnailCache
 import com.cadence.app.playback.ClientFailureStore
 import com.cadence.app.playback.CredentialRefresher
 import com.cadence.app.playback.QueueRepository
@@ -92,6 +93,7 @@ class CadenceApp : Application(), ImageLoaderFactory {
     }
     val lyricsRepository: LyricsRepository by lazy { LyricsRepository() }
     val likedSongs: LikedSongsRepository by lazy { LikedSongsRepository(File(fileDir, "liked_songs.json"), json) }
+    val thumbnailCache: ThumbnailCache by lazy { ThumbnailCache(File(fileDir, "thumbnail_cache.json"), json) }
     val rankerRunner: RankerRunner by lazy {
         // NOTE: model may not exist in debug builds; wrap in try/catch
         try {

@@ -1,6 +1,8 @@
 package com.cadence.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -21,6 +24,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingCart
 import com.cadence.app.source.SearchHit
 import androidx.compose.material3.CardDefaults
+import coil.compose.AsyncImage
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ElevatedCard
@@ -41,6 +45,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -122,6 +128,22 @@ fun SearchScreen(
             hits = emptyList()
             val detail = result.exceptionOrNull()?.message
             searchError = detail?.ifEmpty { "Search failed" } ?: "Search failed"
+        }
+    }
+
+    // Write-through: every rendered result remembers its cover art, so queue/history
+    // rows for the same songs can be filled in later (offline too). Fire-and-forget
+    // on IO — never blocks the UI, and a failed write changes nothing visible.
+    LaunchedEffect(hits) {
+        val current = hits ?: return@LaunchedEffect
+        val pairs = current.mapNotNull { hit ->
+            hit.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { hit.id to it }
+        }.toMap()
+        if (pairs.isEmpty()) return@LaunchedEffect
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { app.thumbnailCache.putAll(pairs) }
+            }
         }
     }
 
@@ -612,20 +634,38 @@ private fun SearchHitCard(
         onClick = { if (hit.type == "Playlist") onOpenPlaylist(hit) }
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = hit.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = hit.artist,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center) {
+                    hit.thumbnailUrl?.let { url ->
+                        AsyncImage(
+                            model = url,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp))
+                        )
+                    }
+                    // No icon placeholder — plain colored square when there is no artwork
+                }
+                Spacer(Modifier.size(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = hit.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = hit.artist,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (hit.type == "Playlist") {

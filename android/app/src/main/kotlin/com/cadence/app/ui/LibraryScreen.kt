@@ -170,6 +170,14 @@ fun LibraryScreen(
         }
     }
 
+    // Same idea for covers: the queue carries no artwork of its own, so snapshot
+    // the persisted id -> url map once per refresh instead of reading the file per row.
+    val thumbnailUrls by produceState<Map<String, String>>(emptyMap(), refreshSignal) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { app.thumbnailCache.entries() }.getOrDefault(emptyMap())
+        }
+    }
+
     LaunchedEffect(scanAfterPermission) {
         if (scanAfterPermission) {
             scanAfterPermission = false
@@ -310,6 +318,7 @@ fun LibraryScreen(
                     QueuedSongCard(
                         song = nowPlaying[0],
                         downloadedIds = downloadedIds,
+                        thumbnailUrls = thumbnailUrls,
                         isCurrent = true,
                         dimmed = false,
                         canMoveUp = canMoveUp(nowPlaying[0]),
@@ -332,6 +341,7 @@ fun LibraryScreen(
                     QueuedSongCard(
                         song = song,
                         downloadedIds = downloadedIds,
+                        thumbnailUrls = thumbnailUrls,
                         isCurrent = false,
                         dimmed = false,
                         canMoveUp = canMoveUp(song),
@@ -360,6 +370,7 @@ fun LibraryScreen(
                         QueuedSongCard(
                             song = song,
                             downloadedIds = downloadedIds,
+                            thumbnailUrls = thumbnailUrls,
                             isCurrent = false,
                             dimmed = true,
                             canMoveUp = canMoveUp(song),
@@ -594,6 +605,7 @@ private fun playQueuedSong(
 private fun QueuedSongCard(
     song: QueuedSong,
     downloadedIds: Set<String>,
+    thumbnailUrls: Map<String, String> = emptyMap(),
     isCurrent: Boolean,
     dimmed: Boolean,
     canMoveUp: Boolean,
@@ -623,7 +635,9 @@ private fun QueuedSongCard(
             Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center) {
-                song.thumbnailUrl?.let { url ->
+                // Cover from the queue itself, else the best sighting in the cache.
+                val artworkUrl = song.thumbnailUrl?.takeIf { it.isNotBlank() } ?: thumbnailUrls[song.id]
+                artworkUrl?.let { url ->
                     AsyncImage(
                         model = url,
                         contentDescription = null,

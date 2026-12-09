@@ -68,6 +68,8 @@ fun HistoryScreen(
     val scope = rememberCoroutineScope()
 
     var entries by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
+    /** id -> cover art, snapshotted off the main thread on load (never read per row). */
+    var thumbnails by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var loading by remember { mutableStateOf(false) }
     var clearError by remember { mutableStateOf<String?>(null) }
 
@@ -76,6 +78,11 @@ fun HistoryScreen(
         loading = true
         entries = withContext(Dispatchers.IO) {
             history.recentEntries(30)
+        }
+        // Gap-fill missing covers: songs that entered through Speed Dial/Recommended/mixes
+        // were never seen by Search, so their artwork lives in the persisted cache.
+        thumbnails = withContext(Dispatchers.IO) {
+            runCatching { app.thumbnailCache.entries() }.getOrDefault(emptyMap())
         }
         loading = false
     }
@@ -125,7 +132,7 @@ fun HistoryScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(items = entries, key = { "h_${it.trackId}_${it.timestamp}" }) { entry ->
-                            HistoryCard(entry = entry)
+                            HistoryCard(entry = entry, thumbnails = thumbnails)
                         }
                     }
                 }
@@ -147,7 +154,7 @@ fun HistoryScreen(
  * local files keep their file-based id.
  */
 @Composable
-private fun HistoryCard(entry: ListeningHistory.Entry) {
+private fun HistoryCard(entry: ListeningHistory.Entry, thumbnails: Map<String, String> = emptyMap()) {
     val dateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.US) }
     val timestamp = dateFormatter.format(java.util.Date(entry.timestamp))
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -155,7 +162,8 @@ private fun HistoryCard(entry: ListeningHistory.Entry) {
             Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center) {
-                entry.thumbnailUrl?.let { url ->
+                val artworkUrl = entry.thumbnailUrl?.takeIf { it.isNotBlank() } ?: thumbnails[entry.trackId]
+                artworkUrl?.let { url ->
                     AsyncImage(
                         model = url,
                         contentDescription = null,
