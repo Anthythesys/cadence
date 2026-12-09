@@ -385,7 +385,8 @@ fun HomeScreen(
                     queuedSongs = app.queueRepository.load()?.second ?: emptyList(),
                     historyEntries = historyEntries,
                     playlistSongs = playlists.flatMap { it.songs },
-                    localPathOf = { id -> app.downloadRepository.localPath(id) }
+                    localPathOf = { id -> app.downloadRepository.localPath(id) },
+                    thumbnails = app.thumbnailCache.entries()
                 )
             }.getOrDefault(emptyList())
         }
@@ -975,7 +976,8 @@ internal fun buildLocalSongPool(
     queuedSongs: List<QueuedSong>,
     historyEntries: List<ListeningHistory.Entry>,
     playlistSongs: List<PlaylistSong>,
-    localPathOf: (String) -> String?
+    localPathOf: (String) -> String?,
+    thumbnails: Map<String, String> = emptyMap()
 ): List<PlaylistSong> {
     val best = LinkedHashMap<String, Pair<PlaylistSong, Int>>()
 
@@ -994,7 +996,7 @@ internal fun buildLocalSongPool(
                 id = downloaded.id,
                 title = downloaded.title,
                 artist = downloaded.artist,
-                thumbnailUrl = downloaded.thumbnailUrl,
+                thumbnailUrl = downloaded.thumbnailUrl ?: thumbnails[downloaded.id],
                 durationMs = 0,
                 localUri = localPathOf(downloaded.id),
                 genre = null,
@@ -1009,7 +1011,7 @@ internal fun buildLocalSongPool(
                 id = queued.id,
                 title = queued.title,
                 artist = queued.artist,
-                thumbnailUrl = queued.thumbnailUrl,
+                thumbnailUrl = queued.thumbnailUrl ?: thumbnails[queued.id],
                 durationMs = queued.durationMs,
                 localUri = local,
                 genre = null,
@@ -1023,7 +1025,7 @@ internal fun buildLocalSongPool(
                 id = entry.trackId,
                 title = entry.title ?: "Unknown",
                 artist = entry.artist ?: "Unknown Artist",
-                thumbnailUrl = entry.thumbnailUrl,
+                thumbnailUrl = entry.thumbnailUrl ?: thumbnails[entry.trackId],
                 durationMs = 0,
                 localUri = localPathOf(entry.trackId),
                 genre = null,
