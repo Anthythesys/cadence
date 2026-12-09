@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.List
@@ -29,7 +28,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.ShoppingCart
 import com.cadence.app.ui.CadenceIcons
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -139,8 +137,6 @@ private fun CadenceScaffold(
                 NavigationBarItem(selected = selectedTab == 1, onClick = { selectedTab = 1 }, icon = { Icon(Icons.Default.List, contentDescription = "Queue") }, label = { Text("Queue") })
                 NavigationBarItem(selected = selectedTab == 2, onClick = { selectedTab = 2 }, icon = { Icon(Icons.Default.Search, contentDescription = "Search") }, label = { Text("Search") })
                 NavigationBarItem(selected = selectedTab == 3, onClick = { selectedTab = 3 }, icon = { Icon(Icons.Default.List, contentDescription = "Playlists") }, label = { Text("Playlists") })
-                NavigationBarItem(selected = selectedTab == 4, onClick = { selectedTab = 4 }, icon = { Icon(Icons.Default.ShoppingCart, contentDescription = "Downloads") }, label = { Text("Downloads") })
-                NavigationBarItem(selected = selectedTab == 5, onClick = { selectedTab = 5 }, icon = { Icon(Icons.Default.Done, contentDescription = "History") }, label = { Text("History") })
             }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -159,15 +155,19 @@ private fun CadenceScaffold(
                 0 -> HomeScreen(app = app, controller = controller, refreshSignal = refreshSignal, onRefresh = { refreshSignal++ })
                 1 -> LibraryScreen(app = app, controller = controller)
                 2 -> SearchScreen(app = app, controller = controller)
-                3 -> PlaylistsScreen(app = app, controller = controller)
-                4 -> DownloadsScreen(app = app, controller = controller)
-                5 -> HistoryScreen(app = app)
+                else -> PlaylistsScreen(app = app, controller = controller)
             }
         }
     }
 
     if (showPlayer) {
-        PlayerScreen(app = app, controller = controller, onClose = { showPlayer = false })
+        // Queue tab index: Home=0, Queue=1, Search=2, Playlists=3.
+        PlayerScreen(
+            app = app,
+            controller = controller,
+            onClose = { showPlayer = false },
+            onOpenQueue = { showPlayer = false; selectedTab = 1 }
+        )
     }
 
     if (showSettings) {

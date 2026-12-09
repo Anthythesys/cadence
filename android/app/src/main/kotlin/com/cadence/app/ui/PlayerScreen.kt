@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.media3.common.Player
@@ -108,7 +109,8 @@ import kotlinx.coroutines.withContext
 fun PlayerScreen(
     app: CadenceApp,
     controller: PlaybackController?,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onOpenQueue: () -> Unit = {}
 ) {
     BackHandler { onClose() }
 
@@ -248,7 +250,8 @@ fun PlayerScreen(
                         lyricsLoading = lyricsLoading,
                         lyricsResult = lyricsResult,
                         onToggleLyrics = { showLyrics = !showLyrics },
-                        titleMaxLines = 2
+                        titleMaxLines = 2,
+                        onOpenQueue = onOpenQueue
                     )
                 }
             }
@@ -304,7 +307,8 @@ fun PlayerScreen(
                     lyricsLoading = lyricsLoading,
                     lyricsResult = lyricsResult,
                     onToggleLyrics = { showLyrics = !showLyrics },
-                    titleMaxLines = 1
+                    titleMaxLines = 1,
+                    onOpenQueue = onOpenQueue
                 )
             }
         }
@@ -358,7 +362,8 @@ private fun PlayerContent(
     lyricsLoading: Boolean,
     lyricsResult: LyricsResult?,
     onToggleLyrics: () -> Unit,
-    titleMaxLines: Int
+    titleMaxLines: Int,
+    onOpenQueue: () -> Unit = {}
 ) {
     // Title and artist
     Column(
@@ -470,7 +475,8 @@ private fun PlayerContent(
         PlayerOverflowMenu(
             timerRemainingMs = controller?.sleepTimerRemainingMs ?: 0L,
             onSetTimer = { minutes -> controller?.setSleepTimer(minutes) },
-            onCancelTimer = { controller?.cancelSleepTimer() }
+            onCancelTimer = { controller?.cancelSleepTimer() },
+            onOpenQueue = onOpenQueue
         )
     }
 
@@ -516,14 +522,16 @@ private fun PlayerContent(
 }
 
 /**
- * ⋮ overflow for player extras: the sleep timer (custom minutes dialog) and turning an
- * armed timer off. MoreVert ships in material-icons-core, so it is used directly.
+ * ⋮ overflow for player extras: the sleep timer (custom minutes dialog), turning an
+ * armed timer off, and jumping to the Queue tab (the same List icon the nav bar uses).
+ * MoreVert and List ship in material-icons-core, so both are used directly.
  */
 @Composable
 private fun PlayerOverflowMenu(
     timerRemainingMs: Long,
     onSetTimer: (Int) -> Unit,
-    onCancelTimer: () -> Unit
+    onCancelTimer: () -> Unit,
+    onOpenQueue: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var showTimerDialog by remember { mutableStateOf(false) }
@@ -549,6 +557,14 @@ private fun PlayerOverflowMenu(
                 onClick = {
                     menuExpanded = false
                     showTimerDialog = true
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Queue") },
+                leadingIcon = { Icon(Icons.Default.List, contentDescription = null) },
+                onClick = {
+                    menuExpanded = false
+                    onOpenQueue()
                 }
             )
             DropdownMenuItem(

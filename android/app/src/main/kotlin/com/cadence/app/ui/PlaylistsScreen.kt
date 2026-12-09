@@ -33,15 +33,19 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -111,6 +115,13 @@ fun PlaylistsScreen(
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var showPlaylistSongs by remember { mutableStateOf(false) }
+    // Detail views that REPLACE the list: a smart mix, or one of the two
+    // synthetic playlists (Downloads / History) that used to be nav tabs.
+    var openMixId by remember { mutableStateOf<String?>(null) }
+    var openSynthetic by remember { mutableStateOf<SyntheticPlaylistKind?>(null) }
+    // Counts shown on the synthetic rows, both read off the main thread.
+    var downloadCount by remember { mutableIntStateOf(0) }
+    var historyCount by remember { mutableIntStateOf(0) }
     val noticeMessage = remember { mutableStateOf<String?>(null) }
     // Smart-mix history (deduped, newest first) and the playlist-detail revision
     // counter: bumping the latter reloads the open playlist so newly added songs appear.
@@ -178,6 +189,20 @@ fun PlaylistsScreen(
             runCatching { app.history.recentEntries(20).distinctBy { it.trackId } }
                 .getOrDefault(emptyList())
         }
+    }
+
+    // Counts for the two synthetic playlists above the user list. The detail
+    // screens list exactly these slices, so the numbers always agree.
+    LaunchedEffect(Unit) {
+        val counts = withContext(Dispatchers.IO) {
+            runCatching {
+                val downloads = runCatching { app.downloadRepository.load().size }.getOrDefault(0)
+                val history = runCatching { app.history.recentEntries(HISTORY_LIST_LIMIT).size }.getOrDefault(0)
+                downloads to history
+            }.getOrDefault(0 to 0)
+        }
+        downloadCount = counts.first
+        historyCount = counts.second
     }
 
     // Export to clipboard
@@ -253,18 +278,44 @@ fun PlaylistsScreen(
     // fillMaxSize() LazyColumn it would be laid out with zero size behind the
     // list (composed but never visible or hittable), so "View songs" would do
     // nothing. The two screens are therefore mutually exclusive via if/else.
+    // Detail views (playlist / smart mix / synthetic playlist) are mutually
+    // exclusive with the list, same as the playlist detail above.
     val selectedId = selectedPlaylistId
-    if (showPlaylistSongs && selectedId != null) {
-        PlaylistSongsScreen(
-            app = app,
-            controller = controller,
-            playlistId = selectedId,
-            revision = playlistRevision,
-            onRevisionChange = { playlistRevision = it },
-            onBack = { showPlaylistSongs = false; selectedPlaylistId = null },
-            onAddSong = addSongToPlaylistDialog
-        )
-    } else {
+    val openMix = openMixId
+    val openSyntheticKind = openSynthetic
+    when {
+        showPlaylistSongs && selectedId != null -> {
+            PlaylistSongsScreen(
+                app = app,
+                controller = controller,
+                playlistId = selectedId,
+                revision = playlistRevision,
+                onRevisionChange = { playlistRevision = it },
+                onBack = { showPlaylistSongs = false; selectedPlaylistId = null },
+                onAddSong = addSongToPlaylistDialog
+            )
+        }
+        openMix != null -> {
+            MixSongsScreen(
+                mixId = openMix,
+                mixName = mixNameFor(openMix),
+                entries = smartMixEntries(openMix, mixHistory),
+                controller = controller,
+                notice = noticeMessage,
+                onBack = { openMixId = null },
+                onPlay = { entries -> playSmartMix(entries) }
+            )
+        }
+        openSyntheticKind != null -> {
+            SyntheticPlaylistScreen(
+                kind = openSyntheticKind,
+                app = app,
+                controller = controller,
+                notice = noticeMessage,
+                onBack = { openSynthetic = null }
+            )
+        }
+        else -> {
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -360,12 +411,32 @@ fun PlaylistsScreen(
                                             SmartMixChip(
                                                 name = mixName,
                                                 trackCount = entries.size,
-                                                onClick = { playSmartMix(entries) }
+                                                // Tiles open the mix detail; playback starts
+                                                // from the detail's Play button.
+                                                onClick = { openMixId = mixId }
                                             )
                                         }
                                     }
                                 }
                             }
+                        }
+                    }
+                    // Synthetic playlists live above the user playlists: these two
+                    // used to be bottom-nav tabs and are now regular lists here.
+                    item(key = "synthetic_playlists") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SyntheticPlaylistRow(
+                                title = "Downloads",
+                                icon = Icons.Default.ShoppingCart,
+                                count = downloadCount,
+                                onClick = { openSynthetic = SyntheticPlaylistKind.DOWNLOADS }
+                            )
+                            SyntheticPlaylistRow(
+                                title = "History",
+                                icon = Icons.Default.List,
+                                count = historyCount,
+                                onClick = { openSynthetic = SyntheticPlaylistKind.HISTORY }
+                            )
                         }
                     }
                     items(playlists, key = { it.id }) { playlist ->
@@ -396,6 +467,7 @@ fun PlaylistsScreen(
 
     }
     } // end: list is hidden while the playlist detail is showing
+    } // end: when (detail / list)
 
     // Dialogs live OUTSIDE the LazyColumn: an item is only composed while it is
     // on-screen, so dialogs placed in an off-screen item never render at all.
@@ -1029,18 +1101,18 @@ private fun SmartMixChip(
 ) {
     ElevatedCard(
         onClick = onClick,
-        modifier = Modifier.size(width = 132.dp, height = 76.dp),
+        modifier = Modifier.size(width = 104.dp, height = 64.dp),
         colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = name,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
@@ -1051,4 +1123,480 @@ private fun SmartMixChip(
             )
         }
     }
+}
+
+/** Display name for a smart-mix id, falling back to [mixId]. */
+private fun mixNameFor(mixId: String): String =
+    SMART_MIXES.firstOrNull { it.first == mixId }?.second ?: mixId
+
+/** One row in a smart-mix detail. */
+@Composable
+private fun MixSongRow(
+    title: String,
+    subtitle: String,
+    artworkUri: String?,
+    onPlay: () -> Unit
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                if (artworkUri != null) {
+                    AsyncImage(
+                        model = artworkUri,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(40.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.size(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.size(8.dp))
+            FilledTonalIconButton(onClick = onPlay) {
+                Icon(Icons.Default.PlayArrow, contentDescription = "Play $title")
+            }
+        }
+    }
+}
+
+/**
+ * Detail view for a smart mix: header with the mix name, a prominent Play
+ * button and a close action, followed by the entries the mix aggregates.
+ */
+@Composable
+private fun MixSongsScreen(
+    mixId: String,
+    mixName: String,
+    entries: List<ListeningHistory.Entry>,
+    controller: PlaybackController?,
+    notice: MutableState<String?>,
+    onBack: () -> Unit,
+    onPlay: (List<ListeningHistory.Entry>) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.Close, contentDescription = "Close")
+            }
+            Text(
+                text = mixName,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+        }
+        // Spotify-style large play button: tapping a tile only opens this detail,
+        // so this is the single obvious way to start the mix.
+        Button(
+            onClick = { if (entries.isNotEmpty()) onPlay(entries) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+            shape = RoundedCornerShape(26.dp)
+        ) {
+            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(26.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("Play", style = MaterialTheme.typography.titleMedium)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "${entries.size} ${if (entries.size == 1) "song" else "songs"}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        notice.value?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        if (entries.isEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(48.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("Nothing in this mix")
+                Spacer(Modifier.height(4.dp))
+                Text("Listen to more music and the mix fills up")
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                entries.forEach { entry ->
+                    MixSongRow(
+                        title = entry.title ?: "Unknown",
+                        subtitle = entry.artist ?: "Unknown artist",
+                        artworkUri = entry.thumbnailUrl,
+                        onPlay = {
+                            controller?.let { c ->
+                                if (c.connected) {
+                                    c.controller?.setMediaItems(listOf(mediaItemForEntry(entry)))
+                                    c.controller?.prepare()
+                                    c.controller?.play()
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** The two synthetic playlists on the Playlists page (ex-nav-bar tabs). */
+private enum class SyntheticPlaylistKind(val title: String) {
+    DOWNLOADS("Downloads"),
+    HISTORY("History")
+}
+
+/** Number of history rows listed in the History synthetic playlist. */
+private const val HISTORY_LIST_LIMIT = 50
+
+/** One synthetic playlist (Downloads / History) row above the user playlists. */
+@Composable
+private fun SyntheticPlaylistRow(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    count: Int,
+    onClick: () -> Unit
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth(), onClick = onClick) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.size(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = countTextFor(count),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(24.dp))
+        }
+    }
+}
+
+/** "N songs" / "1 song" label used by the synthetic playlist rows. */
+private fun countTextFor(count: Int): String =
+    "$count ${if (count == 1) "song" else "songs"}"
+
+/** A song entry shown in a synthetic playlist detail (mix, downloads, history). */
+private data class SyntheticSong(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val thumbnailUrl: String? = null,
+    val isLocal: Boolean = false,
+    val subtitle: String = ""
+)
+
+/**
+ * Detail view for a synthetic playlist: a prominent Play FilledTonalButton
+ * with the title, then the rows (downloads read their local file, history rows
+ * play through the standard app:// path).
+ */
+@Composable
+private fun SyntheticPlaylistScreen(
+    kind: SyntheticPlaylistKind,
+    app: CadenceApp,
+    controller: PlaybackController?,
+    notice: MutableState<String?>,
+    onBack: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var songs by remember { mutableStateOf<List<SyntheticSong>>(emptyList()) }
+
+    // Read the backing store off the main thread (both reads touch disk).
+    LaunchedEffect(kind) {
+        songs = withContext(Dispatchers.IO) {
+            when (kind) {
+                SyntheticPlaylistKind.DOWNLOADS -> app.downloadRepository.load().map { song ->
+                    SyntheticSong(
+                        id = song.id,
+                        title = song.title,
+                        artist = song.artist,
+                        thumbnailUrl = song.thumbnailUrl,
+                        isLocal = true,
+                        subtitle = "${song.bytes / 1024 / 1024} MB"
+                    )
+                }
+                SyntheticPlaylistKind.HISTORY -> app.history.recentEntries(HISTORY_LIST_LIMIT).map { entry ->
+                    SyntheticSong(
+                        id = entry.trackId,
+                        title = entry.title ?: "Unknown",
+                        artist = entry.artist ?: "Unknown artist",
+                        thumbnailUrl = entry.thumbnailUrl
+                    )
+                }
+            }
+        }
+    }
+
+    val playAll: () -> Unit = {
+        playSongs(songs, app, controller, notice, scope)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.Close, contentDescription = "Close")
+            }
+            Text(
+                text = kind.title,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+        }
+        FilledTonalButton(
+            onClick = playAll,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+            shape = RoundedCornerShape(26.dp)
+        ) {
+            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(26.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("Play", style = MaterialTheme.typography.titleMedium)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = countTextFor(songs.size),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        notice.value?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        if (songs.isEmpty()) {
+            val hint = if (kind == SyntheticPlaylistKind.DOWNLOADS) {
+                "Download songs from playlists to listen offline"
+            } else {
+                "Songs you play show up here"
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = if (kind == SyntheticPlaylistKind.DOWNLOADS) Icons.Default.ShoppingCart else Icons.Default.List,
+                    contentDescription = null,
+                    modifier = Modifier.size(48.dp)
+                )
+                Spacer(Modifier.height(12.dp))
+                Text("Nothing here yet")
+                Spacer(Modifier.height(4.dp))
+                Text(hint)
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                songs.forEach { song ->
+                    SyntheticSongRow(
+                        song = song,
+                        onPlay = { playSongs(listOf(song), app, controller, notice, scope) }
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** One song row in a synthetic playlist detail. */
+@Composable
+private fun SyntheticSongRow(
+    song: SyntheticSong,
+    onPlay: () -> Unit
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                if (song.thumbnailUrl != null) {
+                    AsyncImage(
+                        model = song.thumbnailUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(40.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.size(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = song.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = song.artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+                if (song.subtitle.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = song.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.size(8.dp))
+            FilledTonalIconButton(onClick = onPlay) {
+                Icon(Icons.Default.PlayArrow, contentDescription = "Play ${song.title}")
+            }
+        }
+    }
+}
+
+/**
+ * Queue [songs] on the player: local downloads play from their on-disk file
+ * (DownloadRepository's own path), everything else through `app://<id>`.
+ * Controller calls happen on the main thread.
+ */
+private fun playSongs(
+    songs: List<SyntheticSong>,
+    app: CadenceApp,
+    controller: PlaybackController?,
+    notice: MutableState<String?>,
+    scope: kotlinx.coroutines.CoroutineScope
+) {
+    if (songs.isEmpty()) {
+        notice.value = "Nothing to play here"
+        return
+    }
+    val mediaController = if (controller != null && controller.connected) controller.controller else null
+    if (mediaController == null) {
+        notice.value = "Player not connected"
+        return
+    }
+    scope.launch {
+        val mediaItems = withContext(Dispatchers.IO) {
+            songs.map { song -> mediaItemForSong(song, app) }
+        }
+        withContext(Dispatchers.Main) {
+            mediaController.setMediaItems(mediaItems)
+            mediaController.prepare()
+            mediaController.play()
+        }
+        notice.value = "Playing ${songs.size} ${if (songs.size == 1) "track" else "tracks"}"
+    }
+}
+
+/** Media item for a synthetic playlist row, with artwork metadata. */
+private fun mediaItemForSong(song: SyntheticSong, app: CadenceApp): MediaItem {
+    val uri = if (song.isLocal) {
+        app.downloadRepository.localPath(song.id)
+            ?.let { path -> android.net.Uri.fromFile(java.io.File(path)) }
+            ?: android.net.Uri.parse("app://${song.id}")
+    } else {
+        android.net.Uri.parse("app://${song.id}")
+    }
+    val metadataBuilder = MediaMetadata.Builder()
+        .setTitle(song.title)
+        .setArtist(song.artist)
+    song.thumbnailUrl?.let { url -> metadataBuilder.setArtworkUri(Uri.parse(url)) }
+    return MediaItem.Builder()
+        .setUri(uri)
+        .setMediaId(song.id)
+        .setMediaMetadata(metadataBuilder.build())
+        .build()
 }
