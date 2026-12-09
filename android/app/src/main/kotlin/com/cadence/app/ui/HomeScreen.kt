@@ -1,5 +1,6 @@
 package com.cadence.app.ui
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +56,7 @@ import androidx.media3.common.MediaMetadata
 import coil.compose.AsyncImage
 import com.cadence.app.CadenceApp
 import com.cadence.app.config.SettingsStore
+import com.cadence.app.data.DownloadedSong
 import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistSong
 import com.cadence.app.playback.PlaybackController
@@ -75,6 +77,27 @@ private const val RECOMMENDATION_COUNT = 6
 
 /** Number of candidate slots in the ONNX model (n_tracks from manifest.json). */
 private const val MODEL_TRACK_COUNT = 64
+
+/** Tiles shown in the Speed Dial grid: 4 columns × 2 rows. */
+private const val SPEED_DIAL_TILE_COUNT = 8
+
+/** Columns in the Speed Dial grid. */
+private const val SPEED_DIAL_COLUMNS = 4
+
+/** Length of the auto-built queue behind a Speed Dial tile tap. */
+private const val AUTO_QUEUE_LENGTH = 20
+
+// Auto-queue scoring weights: preferred artist, preferred genre (Spotify imports
+// only), same artist as the tapped song, history recency, unseen ("new") songs and
+// locally available audio. Local tracks carry no genre, so the artist signal is the
+// main genre proxy here.
+private const val AUTO_QUEUE_PREFERRED_ARTIST_BOOST = 40
+private const val AUTO_QUEUE_PREFERRED_GENRE_BOOST = 20
+private const val AUTO_QUEUE_SAME_ARTIST_BOOST = 18
+private const val AUTO_QUEUE_LISTENED_CEILING = 12
+private const val AUTO_QUEUE_NEW_BOOST = 10
+private const val AUTO_QUEUE_LOCAL_BOOST = 8
+private const val AUTO_QUEUE_TIEBREAK_RANGE = 9
 
 /**
  * Deterministically maps a string trackId to a model slot index [0, MODEL_TRACK_COUNT).
@@ -144,6 +167,13 @@ fun HomeScreen(
     var recommendedEntries by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
     var recommendedLoading by remember { mutableStateOf(false) }
 
+    // ── Speed Dial state ───────────────────────────────────────────────
+    // Local song universe: downloads + queue + history + playlists (deduped by id).
+    var speedDialPool by remember { mutableStateOf<List<PlaylistSong>>(emptyList()) }
+    var speedDialHistory by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
+    var speedDialPreferredArtists by remember { mutableStateOf<List<String>>(emptyList()) }
+    var speedDialPreferredGenres by remember { mutableStateOf<List<String>>(emptyList()) }
+
     // Load recommendations + home data
     LaunchedEffect(refreshSignal) {
         loading = true
@@ -188,22 +218,23 @@ fun HomeScreen(
             runCatching {
                 // Map pool tracks to model slots (0..63) and take newest ~10 as seed
                 val candidatePool = candidatePoolResult.getOrNull() ?: emptyList()
+                // An empty pool is the only genuinely "no recommendations" case:
+                // no listening history and no playlist songs.
+                if (candidatePool.isEmpty()) return@runCatching emptyList<ListeningHistory.Entry>()
+
                 val seedEntries = candidatePool.takeLast(10).distinctBy { it.trackId }
                 val seedSlots = seedEntries.map { trackIdToSlot(it.trackId) }.toIntArray()
                 val rankedSlots = ranker.topK(seedSlots, RECOMMENDATION_COUNT)
+                val seedTrackIds = seedEntries.map { it.trackId }.toSet()
 
-                // Map ranked slots back to real pool tracks
-                if (candidatePool.isEmpty() || rankedSlots.isEmpty()) {
-                    emptyList()
-                } else {
+                // 1) Model-driven order: map the ranked slots back to real pool tracks.
+                val modelPicks = mutableListOf<ListeningHistory.Entry>()
+                if (rankedSlots.isNotEmpty()) {
                     // Group pool tracks by slot id
                     val tracksBySlot = candidatePool.groupBy { trackIdToSlot(it.trackId) }
-                    
+
                     // For each ranked slot, pick 1-2 distinct tracks:
                     // preference matches first, then non-seed tracks, then any track.
-                    val resultEntries = mutableListOf<ListeningHistory.Entry>()
-                    val seedTrackIds = seedEntries.map { it.trackId }.toSet()
-
                     for (slot in rankedSlots) {
                         val slotTracks = tracksBySlot[slot] ?: emptyList()
                         if (slotTracks.isEmpty()) continue
@@ -230,14 +261,24 @@ fun HomeScreen(
 
                         // Take up to 2 tracks per slot to ensure diversity
                         val toTake = minOf(2, available.size)
-                        resultEntries.addAll(available.take(toTake))
+                        modelPicks.addAll(available.take(toTake))
 
                         // Stop when we have enough recommendations (up to ~6-8)
-                        if (resultEntries.size >= 8) break
+                        if (modelPicks.size >= 8) break
                     }
-
-                    resultEntries
                 }
+
+                // 2) Fill the remainder from the candidate pool: the model only
+                // excludes its seed slots, so with a small pool every track can be a
+                // seed and the ranked slots resolve to nothing. Filling keeps the
+                // section populated from the very first distinct played track while
+                // the model still leads whenever its slots match pool tracks.
+                fillRecommendations(
+                    modelPicks = modelPicks,
+                    candidatePool = candidatePool,
+                    seedTrackIds = seedTrackIds,
+                    target = RECOMMENDATION_COUNT
+                )
             }
         }
 
@@ -333,6 +374,25 @@ fun HomeScreen(
             }
             awaitAll(playlistsDeferred, historyDeferred, spotifyDeferred)
         }
+
+        // ── Speed Dial source pool: the local song universe ──────────
+        // Built after the sections load so downloads, the persisted queue, the
+        // history snapshot and every playlist song are all available.
+        val pool = withContext(Dispatchers.IO) {
+            runCatching {
+                buildLocalSongPool(
+                    downloads = app.downloadRepository.load(),
+                    queuedSongs = app.queueRepository.load()?.second ?: emptyList(),
+                    historyEntries = historyEntries,
+                    playlistSongs = playlists.flatMap { it.songs },
+                    localPathOf = { id -> app.downloadRepository.localPath(id) }
+                )
+            }.getOrDefault(emptyList())
+        }
+        speedDialPool = pool
+        speedDialHistory = historyEntries
+        speedDialPreferredArtists = preferredArtists
+        speedDialPreferredGenres = preferredGenres
 
         sectionsLoading = false
     }
@@ -461,6 +521,29 @@ fun HomeScreen(
         }
     }
 
+    // Speed Dial tap: build an auto-created queue (~20 songs) around the tapped
+    // song and play it through the playlist-song wrapper, which already carries
+    // source + localUri so downloaded songs play from their local file.
+    val onSpeedDialSongPlay = remember(controller) {
+        { song: PlaylistSong ->
+            playScope.launch {
+                // Missing network → downloads only, so the queue still plays.
+                val online = runCatching { isOnline(context) }.getOrDefault(true)
+                val queue = withContext(Dispatchers.Default) {
+                    buildAutoQueue(
+                        tapped = song,
+                        pool = speedDialPool,
+                        preferredArtists = speedDialPreferredArtists,
+                        preferredGenres = speedDialPreferredGenres,
+                        historyEntries = speedDialHistory,
+                        online = online
+                    )
+                }
+                playPlaylistSongsCallback(queue)
+            }
+        }
+    }
+
     // ── UI ───────────────────────────────────────────────────────────
 
     LazyColumn(
@@ -496,7 +579,7 @@ fun HomeScreen(
             inferenceError?.let { msg ->
                 item { RecommendationErrorCard(msg) }
             }
-            if (recommendedTracks.isEmpty()) {
+            if (recommendedTracks.isEmpty() && inferenceError == null) {
                 item {
                     Text("Play a few tracks to get recommendations",
                           style = MaterialTheme.typography.bodyMedium,
@@ -585,19 +668,37 @@ fun HomeScreen(
             Text("Speed Dial", style = MaterialTheme.typography.titleSmall,
                   modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        // Recent songs as circular tiles; silent (no tiles) when history is empty
-        if (historyEntries.isNotEmpty()) {
-            item {
-                val recentSongs = remember(historyEntries) {
-                    historyEntries.distinctBy { it.trackId }.take(12)
-                }
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    contentPadding = PaddingValues(bottom = 4.dp)
+        // Speed Dial grid: 4 columns × 2 rows of random local songs; silent when
+        // the local universe (downloads + queue + history + playlists) is empty.
+        if (speedDialPool.isNotEmpty()) {
+            item(key = "speed_dial_grid") {
+                // Redraw only when the pool identity changes, never per recomposition.
+                val tiles = remember(speedDialPool) { pickSpeedDialTiles(speedDialPool) }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    items(recentSongs, key = { entry -> "sd_song_${entry.trackId}" }) { entry ->
-                        CircularSongTile(entry = entry,
-                            onClick = { playEntryListCallback(listOf(entry)) })
+                    tiles.chunked(SPEED_DIAL_COLUMNS).forEach { rowSongs ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            rowSongs.forEach { song ->
+                                Box(
+                                    modifier = Modifier.weight(1f),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    SpeedDialSongTile(
+                                        song = song,
+                                        onClick = { onSpeedDialSongPlay(song) }
+                                    )
+                                }
+                            }
+                            // Keep the tile width identical on a short last row.
+                            repeat(SPEED_DIAL_COLUMNS - rowSongs.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }
@@ -733,14 +834,19 @@ private fun PlaylistCoverTile(playlist: Playlist, onClick: () -> Unit) {
     }
 }
 
+/**
+ * One Speed Dial cell: a ~64dp circular thumbnail with the song title below it.
+ * Drawn from the local song universe ([PlaylistSong]), so downloaded songs carry
+ * their local file path and the tile works offline.
+ */
 @Composable
-private fun CircularSongTile(entry: ListeningHistory.Entry, onClick: () -> Unit) {
+private fun SpeedDialSongTile(song: PlaylistSong, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally,
-           modifier = Modifier.clickable(onClick = onClick)) {
+           modifier = Modifier.clickable(onClick = onClick).fillMaxWidth()) {
         Box(modifier = Modifier.size(64.dp).clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center) {
-            entry.thumbnailUrl?.let { url ->
+            song.thumbnailUrl?.let { url ->
                 AsyncImage(
                     model = url,
                     contentDescription = null,
@@ -751,9 +857,9 @@ private fun CircularSongTile(entry: ListeningHistory.Entry, onClick: () -> Unit)
             // No icon placeholder — plain colored circle when no image
         }
         Spacer(Modifier.height(4.dp))
-        Text(entry.title ?: "Untitled Track", style = MaterialTheme.typography.labelSmall,
+        Text(song.title, style = MaterialTheme.typography.labelSmall,
              maxLines = 1, overflow = TextOverflow.Ellipsis,
-             modifier = Modifier.width(64.dp), textAlign = TextAlign.Center)
+             modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
     }
 }
 
@@ -796,4 +902,279 @@ private fun RecentPlayedRow(
                  modifier = Modifier.size(20.dp))
         }
     }
+}
+
+// ── Recommendation fill ───────────────────────────────────────────────
+
+/**
+ * Combine the model-ranked picks with a deterministic fill from [candidatePool] so the
+ * "Recommended for you" section is populated even when the model cannot rank anything.
+ *
+ * The ranker excludes its seed slots from the output, and the seed set is the tail of the
+ * candidate pool — so with a small pool every track is a seed and every ranked slot maps
+ * back to nothing. The model still leads here whenever its slots resolve to pool tracks;
+ * the fill only covers the remaining slots up to [target]:
+ *  1. pool tracks that are not seeds, in pool order (recency: history is newest-first),
+ *  2. then seed tracks, in pool order.
+ */
+internal fun fillRecommendations(
+    modelPicks: List<ListeningHistory.Entry>,
+    candidatePool: List<ListeningHistory.Entry>,
+    seedTrackIds: Set<String>,
+    target: Int
+): List<ListeningHistory.Entry> {
+    val chosenIds = LinkedHashSet<String>()
+    val out = ArrayList<ListeningHistory.Entry>(maxOf(target, modelPicks.size))
+
+    fun add(entry: ListeningHistory.Entry) {
+        if (entry.trackId !in chosenIds) {
+            chosenIds.add(entry.trackId)
+            out.add(entry)
+        }
+    }
+
+    modelPicks.forEach(::add)
+    if (out.size >= target) return out
+
+    val nonSeeds = candidatePool.filter { it.trackId !in seedTrackIds && it.trackId !in chosenIds }
+    val seeds = candidatePool.filter { it.trackId in seedTrackIds && it.trackId !in chosenIds }
+    for (entry in nonSeeds + seeds) {
+        if (out.size >= target) break
+        add(entry)
+    }
+    return out
+}
+
+// ── Speed Dial: local song universe + auto-built queue ────────────────
+
+/** Metadata richness of a pool song: local file, then genre, then artwork. */
+private fun localSongRank(song: PlaylistSong): Int {
+    var rank = 0
+    if (!song.localUri.isNullOrBlank()) rank += 4
+    if (!song.genre.isNullOrBlank()) rank += 2
+    if (!song.thumbnailUrl.isNullOrBlank()) rank += 1
+    return rank
+}
+
+/** Lowercased, trimmed artist name used for grouping and same-artist comparisons. */
+private fun artistKey(artist: String?): String = (artist ?: "").trim().lowercase()
+
+/**
+ * The local song universe behind Speed Dial: downloaded songs, queued songs, history
+ * entries and every playlist song, deduped by id.
+ *
+ * Songs are returned with local files first (then artwork, then the rest) so tiles and
+ * auto-built queues keep working without connectivity. When two sources describe the
+ * same track, the richer record wins; ties keep the first source (downloads) so the
+ * result is deterministic.
+ *
+ * @param localPathOf Resolves a track id to its on-disk audio file, or null when absent.
+ */
+internal fun buildLocalSongPool(
+    downloads: List<DownloadedSong>,
+    queuedSongs: List<QueuedSong>,
+    historyEntries: List<ListeningHistory.Entry>,
+    playlistSongs: List<PlaylistSong>,
+    localPathOf: (String) -> String?
+): List<PlaylistSong> {
+    val best = LinkedHashMap<String, Pair<PlaylistSong, Int>>()
+
+    fun offer(song: PlaylistSong) {
+        if (song.id.isEmpty()) return
+        val rank = localSongRank(song)
+        val current = best[song.id]
+        if (current == null || rank > current.second) best[song.id] = song to rank
+    }
+
+    // Downloads first: they own the local file, so their tile and queue never
+    // need the network.
+    downloads.forEach { downloaded ->
+        offer(
+            PlaylistSong(
+                id = downloaded.id,
+                title = downloaded.title,
+                artist = downloaded.artist,
+                thumbnailUrl = downloaded.thumbnailUrl,
+                durationMs = 0,
+                localUri = localPathOf(downloaded.id),
+                genre = null,
+                source = "youtube"
+            )
+        )
+    }
+    queuedSongs.forEach { queued ->
+        val local = queued.localUri?.takeIf { it.isNotBlank() } ?: localPathOf(queued.id)
+        offer(
+            PlaylistSong(
+                id = queued.id,
+                title = queued.title,
+                artist = queued.artist,
+                thumbnailUrl = queued.thumbnailUrl,
+                durationMs = queued.durationMs,
+                localUri = local,
+                genre = null,
+                source = queued.source
+            )
+        )
+    }
+    historyEntries.forEach { entry ->
+        offer(
+            PlaylistSong(
+                id = entry.trackId,
+                title = entry.title ?: "Unknown",
+                artist = entry.artist ?: "Unknown Artist",
+                thumbnailUrl = entry.thumbnailUrl,
+                durationMs = 0,
+                localUri = localPathOf(entry.trackId),
+                genre = null,
+                source = "youtube"
+            )
+        )
+    }
+    playlistSongs.forEach { song ->
+        offer(
+            song.copy(
+                localUri = song.localUri?.takeIf { it.isNotBlank() } ?: localPathOf(song.id)
+            )
+        )
+    }
+
+    return best.values
+        .sortedWith(
+            compareByDescending<Pair<PlaylistSong, Int>> { it.second }
+                .thenBy { it.first.title }
+                .thenBy { it.first.id }
+        )
+        .map { it.first }
+}
+
+/**
+ * Draw [count] unique random songs for the Speed Dial grid.
+ *
+ * Songs with artwork or a local file are preferred (they render and play offline); the
+ * draw falls back to the whole pool when the preferred part is smaller than [count].
+ */
+internal fun pickSpeedDialTiles(
+    pool: List<PlaylistSong>,
+    count: Int = SPEED_DIAL_TILE_COUNT
+): List<PlaylistSong> {
+    if (pool.isEmpty()) return emptyList()
+    val preferred = pool.filter { !it.localUri.isNullOrBlank() || !it.thumbnailUrl.isNullOrBlank() }
+    val from = if (preferred.size >= count) preferred else pool
+    return from.distinctBy { it.id }.shuffled().take(count)
+}
+
+/** Score of one candidate for the auto-built queue behind a tapped song. */
+private fun autoQueueScore(
+    song: PlaylistSong,
+    tappedArtistKey: String?,
+    preferredArtists: List<String>,
+    preferredGenres: List<String>,
+    historyRank: Map<String, Int>,
+    tiebreak: Int
+): Int {
+    var score = 0
+    if (MetadataRecommender.isPreferredArtist(song.artist, preferredArtists)) {
+        score += AUTO_QUEUE_PREFERRED_ARTIST_BOOST
+    }
+    val genre = song.genre
+    if (!genre.isNullOrBlank() && preferredGenres.any { it.equals(genre, ignoreCase = true) }) {
+        score += AUTO_QUEUE_PREFERRED_GENRE_BOOST
+    }
+    if (tappedArtistKey != null && tappedArtistKey.isNotEmpty() && artistKey(song.artist) == tappedArtistKey) {
+        score += AUTO_QUEUE_SAME_ARTIST_BOOST
+    }
+    // "Already listened" tracks are ranked by history recency; unseen songs keep a
+    // flat bonus so the queue mixes familiar and new material.
+    val rank = historyRank[song.id]
+    score += if (rank != null) {
+        (AUTO_QUEUE_LISTENED_CEILING - minOf(rank, AUTO_QUEUE_LISTENED_CEILING)).coerceAtLeast(1)
+    } else {
+        AUTO_QUEUE_NEW_BOOST
+    }
+    // Local songs first whenever they are available.
+    if (!song.localUri.isNullOrBlank()) score += AUTO_QUEUE_LOCAL_BOOST
+    return score + tiebreak
+}
+
+/** Stable per-tap tiebreak so equal scores still vary between taps (deterministic per tap). */
+private fun autoQueueTiebreak(trackId: String, tappedId: String): Int =
+    kotlin.math.abs((trackId + "\u0000" + tappedId).hashCode()) % AUTO_QUEUE_TIEBREAK_RANGE
+
+/**
+ * Build the ~[limit]-song queue played when a Speed Dial tile is tapped.
+ *
+ * The tapped song always leads. The rest is a preference-boosted, artist-diversified
+ * ordering of the pool (minus duplicates): preferred artists and genres first, then
+ * same-artist and recency signals, with the per-artist round-robin preventing
+ * same-artist runs.
+ *
+ * Offline ([online] false) the queue only contains songs whose audio file exists
+ * locally, so playback never needs the resolver.
+ */
+internal fun buildAutoQueue(
+    tapped: PlaylistSong,
+    pool: List<PlaylistSong>,
+    preferredArtists: List<String>,
+    preferredGenres: List<String>,
+    historyEntries: List<ListeningHistory.Entry>,
+    online: Boolean,
+    limit: Int = AUTO_QUEUE_LENGTH
+): List<PlaylistSong> {
+    val localPool = pool.filter { !it.localUri.isNullOrBlank() }
+    // Offline with local songs available → downloads only. Offline with nothing
+    // local, or online → the whole pool.
+    val base = if (!online && localPool.isNotEmpty()) localPool else pool
+    val candidates = base
+        .filter { it.id != tapped.id }
+        .distinctBy { it.id }
+    if (candidates.isEmpty()) return listOf(tapped)
+
+    val historyRank = HashMap<String, Int>()
+    historyEntries.forEachIndexed { index, entry ->
+        if (entry.trackId !in historyRank) historyRank[entry.trackId] = index
+    }
+    val tappedArtist = artistKey(tapped.artist)
+
+    val scored = candidates
+        .map { song ->
+            song to autoQueueScore(
+                song = song,
+                tappedArtistKey = tappedArtist,
+                preferredArtists = preferredArtists,
+                preferredGenres = preferredGenres,
+                historyRank = historyRank,
+                tiebreak = autoQueueTiebreak(song.id, tapped.id)
+            )
+        }
+        .sortedWith(compareByDescending<Pair<PlaylistSong, Int>> { it.second }.thenBy { it.first.id })
+
+    // Bucket by artist, best score first, then take the best head whose artist
+    // differs from the previous pick (falling back to any head) so runs of the
+    // same artist are avoided while the preference order is preserved.
+    val buckets = LinkedHashMap<String, ArrayDeque<PlaylistSong>>()
+    scored.forEach { (song, _) ->
+        buckets.getOrPut(artistKey(song.artist)) { ArrayDeque() }.addLast(song)
+    }
+
+    val out = ArrayList<PlaylistSong>(limit)
+    var lastArtist: String? = null
+    while (out.size < limit - 1) {
+        val ready = buckets.values.filter { it.isNotEmpty() }
+        if (ready.isEmpty()) break
+        val bucket = ready.firstOrNull { artistKey(it.first().artist) != lastArtist } ?: ready.first()
+        val next = bucket.removeFirst()
+        out.add(next)
+        lastArtist = artistKey(next.artist)
+    }
+    return listOf(tapped) + out
+}
+
+/** True when the device currently has an internet-capable network. */
+private fun isOnline(context: Context): Boolean {
+    val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        ?: return true
+    val network = manager.activeNetwork ?: return false
+    val capabilities = manager.getNetworkCapabilities(network) ?: return false
+    return capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
 }
