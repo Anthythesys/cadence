@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.cadence.app.CadenceApp
+import com.cadence.app.data.Artwork
 import com.cadence.app.recommend.ListeningHistory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -162,7 +163,7 @@ private fun HistoryCard(entry: ListeningHistory.Entry, thumbnails: Map<String, S
             Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center) {
-                val artworkUrl = entry.thumbnailUrl?.takeIf { it.isNotBlank() } ?: thumbnails[entry.trackId]
+                val artworkUrl = Artwork.resolve(entry.trackId, entry.thumbnailUrl) { id -> thumbnails[id] }
                 artworkUrl?.let { url ->
                     AsyncImage(
                         model = url,

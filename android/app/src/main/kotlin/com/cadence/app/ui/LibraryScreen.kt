@@ -66,6 +66,7 @@ import coil.compose.AsyncImage
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.cadence.app.CadenceApp
+import com.cadence.app.data.Artwork
 import com.cadence.app.data.DownloadRepository
 import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistRepository
@@ -636,7 +637,7 @@ private fun QueuedSongCard(
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center) {
                 // Cover from the queue itself, else the best sighting in the cache.
-                val artworkUrl = song.thumbnailUrl?.takeIf { it.isNotBlank() } ?: thumbnailUrls[song.id]
+                val artworkUrl = Artwork.resolve(song.id, song.thumbnailUrl) { id -> thumbnailUrls[id] }
                 artworkUrl?.let { url ->
                     AsyncImage(
                         model = url,

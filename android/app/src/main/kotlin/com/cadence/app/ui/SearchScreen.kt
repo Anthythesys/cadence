@@ -55,6 +55,7 @@ import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.cadence.app.CadenceApp
+import com.cadence.app.data.Artwork
 import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.data.PlaylistSong
@@ -638,7 +639,9 @@ private fun SearchHitCard(
                 Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center) {
-                    hit.thumbnailUrl?.let { url ->
+                    // Search hits carry their own url; a YouTube id is enough to
+                    // derive one when it is somehow missing.
+                    (hit.thumbnailUrl?.takeIf { it.isNotBlank() } ?: Artwork.forVideo(hit.id))?.let { url ->
                         AsyncImage(
                             model = url,
                             contentDescription = null,

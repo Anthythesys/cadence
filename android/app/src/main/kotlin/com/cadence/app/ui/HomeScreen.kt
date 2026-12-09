@@ -39,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -56,6 +57,7 @@ import androidx.media3.common.MediaMetadata
 import coil.compose.AsyncImage
 import com.cadence.app.CadenceApp
 import com.cadence.app.config.SettingsStore
+import com.cadence.app.data.Artwork
 import com.cadence.app.data.DownloadedSong
 import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistSong
@@ -401,6 +403,14 @@ fun HomeScreen(
     // ── Precomputed values (read once, pass plain values down) ─────────
     val smartMixColors = rememberSmartMixColors()
 
+    // Best sighting per song id, snapshotted off the main thread (once per pool
+    // rebuild) so tiles fall back to cached art instead of a file read per row.
+    val speedDialThumbnails by produceState<Map<String, String>>(emptyMap(), speedDialPool) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { app.thumbnailCache.entries() }.getOrDefault(emptyMap())
+        }
+    }
+
     // Stable callbacks to avoid recomposition on every scroll
     val onRefreshCallback = rememberUpdatedState(onRefresh)
 
@@ -691,6 +701,7 @@ fun HomeScreen(
                                 ) {
                                     SpeedDialSongTile(
                                         song = song,
+                                        thumbnails = speedDialThumbnails,
                                         onClick = { onSpeedDialSongPlay(song) }
                                     )
                                 }
@@ -839,15 +850,24 @@ private fun PlaylistCoverTile(playlist: Playlist, onClick: () -> Unit) {
  * One Speed Dial cell: a ~64dp circular thumbnail with the song title below it.
  * Drawn from the local song universe ([PlaylistSong]), so downloaded songs carry
  * their local file path and the tile works offline.
+ *
+ * Artwork falls back through the cache snapshot [thumbnails] and then to the
+ * URL derivable from the song's YouTube id — a null result keeps the plain
+ * colored circle (Spotify ids, `app://…` ids, local ids).
  */
 @Composable
-private fun SpeedDialSongTile(song: PlaylistSong, onClick: () -> Unit) {
+private fun SpeedDialSongTile(
+    song: PlaylistSong,
+    thumbnails: Map<String, String> = emptyMap(),
+    onClick: () -> Unit
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally,
            modifier = Modifier.clickable(onClick = onClick).fillMaxWidth()) {
         Box(modifier = Modifier.size(64.dp).clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center) {
-            song.thumbnailUrl?.let { url ->
+            val artworkUrl = Artwork.resolve(song.id, song.thumbnailUrl) { id -> thumbnails[id] }
+            artworkUrl?.let { url ->
                 AsyncImage(
                     model = url,
                     contentDescription = null,
