@@ -31,13 +31,11 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -131,11 +129,9 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var modelStatus by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var recommendedTracks by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
     var inferenceError by remember { mutableStateOf<String?>(null) }
-    var queuedSongs by remember { mutableStateOf<List<QueuedSong>>(emptyList()) }
 
     // ── Home sections state ──────────────────────────────────────────
     var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
@@ -247,12 +243,10 @@ fun HomeScreen(
 
         loading = false
         if (result.isSuccess) {
-            modelStatus = 1
             recommendedTracks = result.getOrNull() ?: emptyList()
             // Also update recommendedEntries for backward compatibility with SmartMixTile
             recommendedEntries = recommendedTracks
         } else {
-            modelStatus = -1
             recommendedTracks = emptyList()
             recommendedEntries = emptyList()
             val detail = result.exceptionOrNull()?.message
@@ -341,13 +335,6 @@ fun HomeScreen(
         }
 
         sectionsLoading = false
-    }
-
-    LaunchedEffect(Unit) {
-        queuedSongs = withContext(Dispatchers.IO) {
-            runCatching { app.queueRepository.load()?.second ?: emptyList() }
-                .getOrDefault(emptyList())
-        }
     }
 
     // ── Precomputed values (read once, pass plain values down) ─────────
@@ -481,18 +468,14 @@ fun HomeScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { HeroCard(modelStatus = modelStatus) }
-
         // Recommended header
         item {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Recommended for you", style = MaterialTheme.typography.titleMedium,
                       modifier = Modifier.weight(1f))
                 OutlinedButton(onClick = onRefreshCallback.value, enabled = !loading) {
-                    Icon(Icons.Default.Refresh, contentDescription = null,
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh recommendations",
                           modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text("Refresh")
                 }
             }
         }
@@ -602,38 +585,19 @@ fun HomeScreen(
             Text("Speed Dial", style = MaterialTheme.typography.titleSmall,
                   modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        item {
-            val pinned = playlists.filter { it.pinned }
-            val displayItems: List<Any> = if (pinned.isEmpty()) {
-                listOf("discover_weekly", "daily_mix_1", "daily_mix_2", "liked")
-            } else pinned.toList()
-
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                contentPadding = PaddingValues(bottom = 4.dp)
-            ) {
-                items(displayItems, key = {
-                    when (it) {
-                        is Playlist -> "sd_playlist_${it.id}"
-                        is String -> "sd_mix_$it"
-                        else -> "sd_${it.hashCode()}"
-                    }
-                }) { item ->
-                    when (item) {
-                        is Playlist -> CircularPlaylistTile(playlist = item,
-                            onClick = { playPlaylistSongsCallback(item.songs) })
-                        is String -> {
-                            val (name, idx) = when (item) {
-                                "discover_weekly" -> ("Discover Weekly" to 1)
-                                "daily_mix_1"     -> ("Daily Mix 1" to 2)
-                                "daily_mix_2"     -> ("Daily Mix 2" to 3)
-                                "liked"           -> ("Liked" to 4)
-                                else              -> ("Mixer" to 0)
-                            }
-                            CircularSmartMixTile(name = name, index = idx,
-                                mixId = item, history = historyEntries, colors = smartMixColors,
-                                onClick = { playEntryListCallback(entriesForMix(item, historyEntries)) })
-                        }
+        // Recent songs as circular tiles; silent (no tiles) when history is empty
+        if (historyEntries.isNotEmpty()) {
+            item {
+                val recentSongs = remember(historyEntries) {
+                    historyEntries.distinctBy { it.trackId }.take(12)
+                }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(bottom = 4.dp)
+                ) {
+                    items(recentSongs, key = { entry -> "sd_song_${entry.trackId}" }) { entry ->
+                        CircularSongTile(entry = entry,
+                            onClick = { playEntryListCallback(listOf(entry)) })
                     }
                 }
             }
@@ -656,9 +620,6 @@ fun HomeScreen(
                     onClick = { playEntryListCallback(listOf(entry)) })
             }
         }
-
-        // Now Playing Card (preserved from original)
-        item { NowPlayingCard(songs = queuedSongs, controller = controller) }
     }
 }
 
@@ -682,23 +643,6 @@ internal fun entriesForMix(mixId: String, entries: List<ListeningHistory.Entry>)
 // ── Preserved composables ────────────────────────────────────────────
 
 @Composable
-private fun HeroCard(modelStatus: Int) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth(),
-                 colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text("Cadence", style = MaterialTheme.typography.headlineMedium)
-            Spacer(Modifier.height(4.dp))
-            Text("Smarter, calmer listening", style = MaterialTheme.typography.bodyMedium,
-                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(12.dp))
-            SuggestionChip(onClick = {}, label = { Text(when (modelStatus) {
-                1 -> "Model ready"; -1 -> "Model unavailable"; else -> "Checking model…"
-            }) })
-        }
-    }
-}
-
-@Composable
 private fun RecommendationErrorCard(message: String) {
     ElevatedCard(modifier = Modifier.fillMaxWidth(),
                  colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
@@ -710,59 +654,6 @@ private fun RecommendationErrorCard(message: String) {
                  color = MaterialTheme.colorScheme.onErrorContainer)
         }
     }
-}
-
-@Composable
-private fun NowPlayingCard(songs: List<QueuedSong>, controller: PlaybackController) {
-    val connected = controller.connected
-    val isPlaying = controller.isPlaying
-    val fallback = songs.firstOrNull()
-    val title = controller.currentTitle ?: fallback?.title
-    val artist = controller.currentArtist ?: fallback?.artist
-
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text("Now playing", style = MaterialTheme.typography.labelLarge,
-                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(8.dp))
-            if (title == null) {
-                Text("Nothing queued — add tracks from your library", style = MaterialTheme.typography.bodyMedium)
-            } else {
-                val durationText = fallback?.let { " · ${formatDuration(it.durationMs)}" }
-                val subtitle = artist?.let { "$it$durationText" } ?: durationText
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null,
-                         modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.size(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(title, style = MaterialTheme.typography.titleSmall,
-                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (!subtitle.isNullOrBlank()) {
-                            Text(subtitle, style = MaterialTheme.typography.bodySmall,
-                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { controller.play() }, enabled = connected && !isPlaying) { Text("Play") }
-                    OutlinedButton(onClick = { controller.pause() }, enabled = connected && isPlaying) { Text("Pause") }
-                    OutlinedButton(onClick = { controller.next() }, enabled = connected) { Text("Next") }
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(if (connected) "Ready" else "Connecting to player…",
-                     style = MaterialTheme.typography.labelSmall,
-                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-/** Duration formatter shared with PlaylistsScreen. */
-internal fun formatDuration(ms: Int): String {
-    val totalSeconds = ms / 1000
-    return String.format("%d:%02d", totalSeconds / 60, totalSeconds % 60)
 }
 
 // ── Section composables ────────────────────────────────────────────
@@ -843,49 +734,13 @@ private fun PlaylistCoverTile(playlist: Playlist, onClick: () -> Unit) {
 }
 
 @Composable
-private fun CircularPlaylistTile(playlist: Playlist, onClick: () -> Unit) {
-    val coverUrl = playlist.coverUri
-        ?: playlist.songs.firstNotNullOfOrNull { it.thumbnailUrl }
-    val hasImage = !coverUrl.isNullOrBlank()
-
+private fun CircularSongTile(entry: ListeningHistory.Entry, onClick: () -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally,
            modifier = Modifier.clickable(onClick = onClick)) {
         Box(modifier = Modifier.size(64.dp).clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center) {
-            if (hasImage) {
-                AsyncImage(
-                    model = coverUrl!!,
-                    contentDescription = "${playlist.name} cover",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(64.dp).clip(CircleShape)
-                )
-            }
-            // No icon placeholder — plain colored circle when no image
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(playlist.name, style = MaterialTheme.typography.labelSmall,
-             maxLines = 1, overflow = TextOverflow.Ellipsis,
-             modifier = Modifier.width(64.dp), textAlign = TextAlign.Center)
-    }
-}
-
-@Composable
-private fun CircularSmartMixTile(
-    name: String, index: Int, mixId: String,
-    history: List<ListeningHistory.Entry>,
-    colors: List<Color>,
-    onClick: () -> Unit
-) {
-    val subset = entriesForMix(mixId, history)
-    val thumbnailUrl = subset.firstOrNull()?.thumbnailUrl
-    val bgColor = colors[index % colors.size]
-
-    Column(horizontalAlignment = Alignment.CenterHorizontally,
-           modifier = Modifier.clickable(onClick = onClick)) {
-        Box(modifier = Modifier.size(64.dp).clip(CircleShape).background(bgColor),
-            contentAlignment = Alignment.Center) {
-            thumbnailUrl?.let { url ->
+            entry.thumbnailUrl?.let { url ->
                 AsyncImage(
                     model = url,
                     contentDescription = null,
@@ -896,7 +751,7 @@ private fun CircularSmartMixTile(
             // No icon placeholder — plain colored circle when no image
         }
         Spacer(Modifier.height(4.dp))
-        Text(name, style = MaterialTheme.typography.labelSmall,
+        Text(entry.title ?: "Untitled Track", style = MaterialTheme.typography.labelSmall,
              maxLines = 1, overflow = TextOverflow.Ellipsis,
              modifier = Modifier.width(64.dp), textAlign = TextAlign.Center)
     }
