@@ -185,7 +185,7 @@ class LyricsRepository(
     }
 
     private companion object {
-        const val BASE_URL = "https://api.lrclib.net/api/search"
+        const val BASE_URL = "https://lrclib.net/api/search"
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder().build()
     }
