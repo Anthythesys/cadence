@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Environment
 import com.cadence.app.config.SettingsStore
 import com.cadence.app.data.DownloadRepository
+import com.cadence.app.data.LikedSongsRepository
 import com.cadence.app.data.LyricsRepository
 import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.playback.ClientFailureStore
@@ -90,6 +91,7 @@ class CadenceApp : Application(), ImageLoaderFactory {
         DownloadRepository(filesDir = musicDir, indexDir = indexDir, json = json)
     }
     val lyricsRepository: LyricsRepository by lazy { LyricsRepository() }
+    val likedSongs: LikedSongsRepository by lazy { LikedSongsRepository(File(fileDir, "liked_songs.json"), json) }
     val rankerRunner: RankerRunner by lazy {
         // NOTE: model may not exist in debug builds; wrap in try/catch
         try {

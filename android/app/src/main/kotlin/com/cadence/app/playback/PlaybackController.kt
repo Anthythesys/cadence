@@ -31,6 +31,7 @@ class PlaybackController {
     private val _currentTitle = mutableStateOf<String?>(null)
     private val _currentArtist = mutableStateOf<String?>(null)
     private val _currentArtworkUri = mutableStateOf<String?>(null)
+    private val _currentMediaId = mutableStateOf<String?>(null)
     private val _currentPositionMs = mutableLongStateOf(0L)
     private val _durationMs = mutableLongStateOf(0L)
     private val _sleepTimerRemainingMs = mutableLongStateOf(0L)
@@ -42,6 +43,10 @@ class PlaybackController {
     val currentTitle: String? get() = _currentTitle.value
     val currentArtist: String? get() = _currentArtist.value
     val currentArtworkUri: String? get() = _currentArtworkUri.value
+
+    /** Media id of the playing item, so the UI can key per-track state (e.g. likes). */
+    val currentMediaId: String? get() = _currentMediaId.value
+
     val currentPositionMs: Long get() = _currentPositionMs.value
     val durationMs: Long get() = _durationMs.value
     val sleepTimerRemainingMs: Long get() = _sleepTimerRemainingMs.value
@@ -111,7 +116,22 @@ class PlaybackController {
     fun play() { controller?.play() }
     fun pause() { controller?.pause() }
     fun next() { controller?.seekToNextMediaItem() }
-    fun previous() { controller?.seekToPreviousMediaItem() }
+    /**
+     * Restarts the current track when playback is more than [PREVIOUS_RESTART_THRESHOLD_MS]
+     * into it; otherwise steps back to the previous media item (the usual "previous track"
+     * gesture). Media3's own player only does the latter, hence the explicit branch.
+     */
+    fun previous() {
+        mainHandler.post {
+            val c = controller ?: return@post
+            val position = c.currentPosition
+            if (position != androidx.media3.common.C.TIME_UNSET && position > PREVIOUS_RESTART_THRESHOLD_MS) {
+                c.seekTo(0L)
+            } else {
+                c.seekToPreviousMediaItem()
+            }
+        }
+    }
     fun seekTo(ms: Long) { controller?.seekTo(ms) }
     // MediaController must be touched on the main thread; the same null-safe
     // `controller?.` pattern as the other transport helpers, via mainHandler.
@@ -173,6 +193,7 @@ class PlaybackController {
 
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            _currentMediaId.value = mediaItem?.mediaId ?: controller?.currentMediaItem?.mediaId
             controller?.let { syncFrom(it) }
         }
 
@@ -199,6 +220,7 @@ class PlaybackController {
 
     private fun syncFrom(c: MediaController) {
         val item = c.currentMediaItem
+        _currentMediaId.value = item?.mediaId
         if (item != null) {
             _currentTitle.value = item.mediaMetadata.title?.toString()
             _currentArtist.value = item.mediaMetadata.artist?.toString() ?: item.mediaMetadata.albumArtist?.toString()
@@ -213,5 +235,8 @@ class PlaybackController {
 
     companion object {
         private const val TICKER_INTERVAL_MS = 500L
+
+        /** Past this point, "previous" restarts the track instead of skipping back. */
+        private const val PREVIOUS_RESTART_THRESHOLD_MS = 3_000L
     }
 }

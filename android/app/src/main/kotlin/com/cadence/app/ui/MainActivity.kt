@@ -12,7 +12,6 @@ import okhttp3.Request
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,15 +20,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -37,8 +31,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingCart
 import com.cadence.app.ui.CadenceIcons
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,13 +54,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import com.cadence.app.CadenceApp
 import com.cadence.app.config.SettingsStore
 import com.cadence.app.playback.PlaybackController
@@ -253,84 +242,6 @@ private fun MainActivity.exchangeSpotifyCode(code: String, verifier: String) {
 
 @kotlinx.serialization.Serializable
 private data class SpotifyTokenResponse(val access_token: String)
-
-@Composable
-private fun MiniPlayerRow(controller: PlaybackController, onOpenPlayer: () -> Unit) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Leading thumbnail
-            val artworkUri = controller.currentArtworkUri
-            if (artworkUri != null) {
-                AsyncImage(
-                    model = artworkUri,
-                    contentDescription = "Album art",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(44.dp).clip(CircleShape)
-                )
-            } else {
-                androidx.compose.material3.Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = CircleShape,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = "Album art",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.requiredSize(24.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.size(12.dp))
-            Column(modifier = Modifier.weight(0.4f)) {
-                Text(
-                    text = controller.currentTitle ?: "",
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = controller.currentArtist ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(Modifier.size(12.dp))
-            Row(
-                modifier = Modifier.weight(0.6f),
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                    IconButton(onClick = { if (controller.isPlaying) controller.pause() else controller.play() }) {
-                        Icon(
-                            if (controller.isPlaying) CadenceIcons.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (controller.isPlaying) "Pause" else "Play",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    IconButton(onClick = { controller.next() }) {
-                        Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Next")
-                    }
-                    IconButton(onClick = onOpenPlayer) {
-                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Open full player")
-                    }
-            }
-        }
-    }
-}
 
 @Composable
 private fun AppUnavailableScreen() {

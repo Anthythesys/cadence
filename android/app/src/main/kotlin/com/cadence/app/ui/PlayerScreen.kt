@@ -26,21 +26,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.media3.common.Player
 import com.cadence.app.ui.CadenceIcons
 import androidx.compose.material3.BottomSheetScaffold
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -66,11 +74,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,8 +117,35 @@ fun PlayerScreen(
     val currentTitle = controller?.currentTitle
     val currentArtist = controller?.currentArtist
     val currentArtworkUri = controller?.currentArtworkUri
+    val currentMediaId = controller?.currentMediaId
     val isPlaying = controller?.isPlaying
     val connected = controller?.connected
+
+    // --- Like state: persisted, keyed by the media id of what is playing ---
+    var isLiked by remember { mutableStateOf(false) }
+    LaunchedEffect(currentMediaId) {
+        val id = currentMediaId
+        isLiked = if (id == null) {
+            false
+        } else {
+            withContext(Dispatchers.IO) { app.likedSongs.isLiked(id) }
+        }
+    }
+    val onToggleLike: () -> Unit = {
+        val id = currentMediaId
+        if (id != null) {
+            scope.launch(Dispatchers.IO) {
+                val nowLiked = app.likedSongs.toggle(
+                    id = id,
+                    title = currentTitle.orEmpty(),
+                    artist = currentArtist.orEmpty(),
+                    thumbnailUrl = currentArtworkUri
+                )
+                // Write state on Main thread
+                withContext(Dispatchers.Main) { isLiked = nowLiked }
+            }
+        }
+    }
 
     // Read lyrics preference from settings (same pattern as SettingsScreen)
     val prefs = remember {
@@ -205,6 +242,8 @@ fun PlayerScreen(
                         currentArtist = currentArtist,
                         isPlaying = isPlaying,
                         controller = controller,
+                        isLiked = isLiked,
+                        onToggleLike = onToggleLike,
                         showLyrics = showLyrics,
                         lyricsLoading = lyricsLoading,
                         lyricsResult = lyricsResult,
@@ -259,6 +298,8 @@ fun PlayerScreen(
                     currentArtist = currentArtist,
                     isPlaying = isPlaying,
                     controller = controller,
+                    isLiked = isLiked,
+                    onToggleLike = onToggleLike,
                     showLyrics = showLyrics,
                     lyricsLoading = lyricsLoading,
                     lyricsResult = lyricsResult,
@@ -311,6 +352,8 @@ private fun PlayerContent(
     currentArtist: String?,
     isPlaying: Boolean?,
     controller: PlaybackController?,
+    isLiked: Boolean,
+    onToggleLike: () -> Unit,
     showLyrics: Boolean,
     lyricsLoading: Boolean,
     lyricsResult: LyricsResult?,
@@ -339,12 +382,24 @@ private fun PlayerContent(
     // Seek bar - isolated recomposition
     PositionSlider(controller = controller)
 
-    // Controls row
+    // Controls row: like / previous / play-pause / next / shuffle / repeat / overflow
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // Like button — persisted per media id, tinted when liked.
+        IconButton(onClick = onToggleLike, modifier = Modifier.size(40.dp)) {
+            Icon(
+                imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                contentDescription = if (isLiked) "Unlike" else "Like",
+                tint = if (isLiked) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+        }
         IconButton(onClick = { if (isPlaying == true) controller?.pause() else controller?.play() }) {
             Icon(
                 if (isPlaying == true) CadenceIcons.Pause else Icons.Default.PlayArrow,
@@ -411,39 +466,16 @@ private fun PlayerContent(
                 }
             }
         }
+        // Overflow menu: the sleep timer moved here so the controls row stays a single line.
+        PlayerOverflowMenu(
+            timerRemainingMs = controller?.sleepTimerRemainingMs ?: 0L,
+            onSetTimer = { minutes -> controller?.setSleepTimer(minutes) },
+            onCancelTimer = { controller?.cancelSleepTimer() }
+        )
     }
 
-    // Sleep timer chips row
+    // Sleep timer countdown (dialog + quick chips live in the overflow menu above)
     val timerRemaining = controller?.sleepTimerRemainingMs ?: 0L
-    val armedMinutes = if (timerRemaining > 0) ((timerRemaining + 59999) / 60000).toInt() else 0
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center
-    ) {
-        listOf("Off", "15", "30", "60").forEach { label ->
-            val minutes = if (label == "Off") 0 else label.toInt()
-            val selected = armedMinutes == minutes
-            Card(
-                onClick = {
-                    if (minutes == 0) {
-                        controller?.cancelSleepTimer()
-                    } else {
-                        controller?.setSleepTimer(minutes)
-                    }
-                },
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
-                )
-            ) {
-                Text(
-                    text = label,
-                    modifier = Modifier.padding(8.dp),
-                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
 
     // Sleep timer countdown + lyrics toggle
     Row(
@@ -481,6 +513,147 @@ private fun PlayerContent(
             }
         )
     }
+}
+
+/**
+ * ⋮ overflow for player extras: the sleep timer (custom minutes dialog) and turning an
+ * armed timer off. MoreVert ships in material-icons-core, so it is used directly.
+ */
+@Composable
+private fun PlayerOverflowMenu(
+    timerRemainingMs: Long,
+    onSetTimer: (Int) -> Unit,
+    onCancelTimer: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    var showTimerDialog by remember { mutableStateOf(false) }
+    val armed = timerRemainingMs > 0L
+
+    Box {
+        IconButton(
+            onClick = { menuExpanded = true },
+            modifier = Modifier.size(40.dp)
+        ) {
+            Icon(
+                Icons.Default.MoreVert,
+                contentDescription = "More options",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text("Sleep timer…") },
+                onClick = {
+                    menuExpanded = false
+                    showTimerDialog = true
+                }
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        if (armed) {
+                            "Turn off sleep timer (${formatSleepRemaining(timerRemainingMs)} left)"
+                        } else {
+                            "Turn off sleep timer"
+                        }
+                    )
+                },
+                enabled = armed,
+                onClick = {
+                    menuExpanded = false
+                    onCancelTimer()
+                }
+            )
+        }
+    }
+
+    if (showTimerDialog) {
+        SleepTimerDialog(
+            onDismiss = { showTimerDialog = false },
+            onStart = { minutes ->
+                showTimerDialog = false
+                onSetTimer(minutes)
+            }
+        )
+    }
+}
+
+/**
+ * Custom sleep-timer dialog: a digits-only minutes field (1..[MAX_SLEEP_MINUTES]) with
+ * 15/30/60 quick chips that fill the field. "Start" arms the timer, "Cancel" dismisses.
+ */
+@Composable
+private fun SleepTimerDialog(
+    onDismiss: () -> Unit,
+    onStart: (Int) -> Unit
+) {
+    var minutesInput by remember { mutableStateOf("") }
+    val minutes = minutesInput.trim().toIntOrNull()?.takeIf { it in 1..MAX_SLEEP_MINUTES }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sleep timer") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = minutesInput,
+                    onValueChange = { value ->
+                        // Digits only, and short enough that a stray paste cannot overflow.
+                        minutesInput = value.filter { it.isDigit() }.take(MAX_DIGITS)
+                    },
+                    label = { Text("Minutes (1-$MAX_SLEEP_MINUTES)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "Pause playback after:",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(15, 30, 60).forEach { quick ->
+                        Card(
+                            onClick = { minutesInput = quick.toString() },
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                        ) {
+                            Text(
+                                text = "$quick",
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { minutes?.let(onStart) },
+                enabled = minutes != null
+            ) {
+                Text("Start")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+/** m:ss countdown text shared by the sleep-timer row and the overflow menu. */
+private fun formatSleepRemaining(remainingMs: Long): String {
+    val mins = remainingMs / 60000
+    val secs = (remainingMs % 60000) / 1000
+    return "%d:%02d".format(mins, secs)
 }
 
 @Composable
@@ -717,3 +890,88 @@ private val RepeatIcon: ImageVector = ImageVector.Builder(
         lineTo(3f, 19f)
     }
 }.build()
+
+// ---- sleep timer bounds ----
+private const val MAX_SLEEP_MINUTES = 180
+private const val MAX_DIGITS = 3
+
+/**
+ * Collapsed player row. The whole card is the expand affordance now: tapping anywhere
+ * (artwork, title, empty space) opens the full player, so the old chevron button is
+ * gone. Transport buttons inside the row keep their own click targets.
+ */
+@Composable
+fun MiniPlayerRow(controller: PlaybackController, onOpenPlayer: () -> Unit) {
+    Card(
+        onClick = onOpenPlayer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Leading thumbnail
+            val artworkUri = controller.currentArtworkUri
+            if (artworkUri != null) {
+                AsyncImage(
+                    model = artworkUri,
+                    contentDescription = "Album art",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(44.dp).clip(CircleShape)
+                )
+            } else {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = CircleShape,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = "Album art",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.requiredSize(24.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.size(12.dp))
+            Column(modifier = Modifier.weight(0.4f)) {
+                Text(
+                    text = controller.currentTitle ?: "",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = controller.currentArtist ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.size(12.dp))
+            Row(
+                modifier = Modifier.weight(0.6f),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { if (controller.isPlaying) controller.pause() else controller.play() }) {
+                    Icon(
+                        if (controller.isPlaying) CadenceIcons.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (controller.isPlaying) "Pause" else "Play",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(onClick = { controller.next() }) {
+                    Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Next")
+                }
+            }
+        }
+    }
+}
