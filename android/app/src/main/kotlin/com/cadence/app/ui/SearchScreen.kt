@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingCart
@@ -48,6 +49,8 @@ import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.cadence.app.CadenceApp
+import com.cadence.app.data.Playlist
+import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.data.PlaylistSong
 import com.cadence.app.playback.PlaybackController
 import com.cadence.app.playback.QueueRepository
@@ -86,6 +89,8 @@ fun SearchScreen(
     var playlistTracks by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var playlistLoading by remember { mutableStateOf(false) }
     var playlistError by remember { mutableStateOf<String?>(null) }
+    // Playlist picker target: a search hit waiting to be added to a user playlist.
+    var playlistTarget by remember { mutableStateOf<SearchHit?>(null) }
     // Track in-flight downloads: hitId -> progress (0.0f to 1.0f).
     // The flow is written on every progress callback (many times/sec); the UI
     // collects a debounced (~5Hz) copy so list rows recompose at most every 200ms.
@@ -431,7 +436,8 @@ fun SearchScreen(
                                 onAdd = { addToQueue(hit) },
                                 onPlay = { playHit(hit) },
                                 onDownload = { downloadHit(hit) },
-                                onOpenPlaylist = { openPlaylist(hit) }
+                                onOpenPlaylist = { openPlaylist(hit) },
+                                onAddToPlaylist = { playlistTarget = hit }
                             )
                         }
                     }
@@ -444,7 +450,8 @@ fun SearchScreen(
                                 onAdd = { addToQueue(hit) },
                                 onPlay = { playHit(hit) },
                                 onDownload = { downloadHit(hit) },
-                                onOpenPlaylist = { openPlaylist(hit) }
+                                onOpenPlaylist = { openPlaylist(hit) },
+                                onAddToPlaylist = { playlistTarget = hit }
                             )
                         }
                     }
@@ -457,7 +464,8 @@ fun SearchScreen(
                                 onAdd = { addToQueue(hit) },
                                 onPlay = { playHit(hit) },
                                 onDownload = { downloadHit(hit) },
-                                onOpenPlaylist = { openPlaylist(hit) }
+                                onOpenPlaylist = { openPlaylist(hit) },
+                                onAddToPlaylist = { playlistTarget = hit }
                             )
                         }
                     }
@@ -470,7 +478,8 @@ fun SearchScreen(
                                 onAdd = { addToQueue(hit) },
                                 onPlay = { playHit(hit) },
                                 onDownload = { downloadHit(hit) },
-                                onOpenPlaylist = { openPlaylist(hit) }
+                                onOpenPlaylist = { openPlaylist(hit) },
+                                onAddToPlaylist = { playlistTarget = hit }
                             )
                         }
                     }
@@ -483,7 +492,8 @@ fun SearchScreen(
                                 onAdd = { addToQueue(hit) },
                                 onPlay = { playHit(hit) },
                                 onDownload = { downloadHit(hit) },
-                                onOpenPlaylist = { openPlaylist(hit) }
+                                onOpenPlaylist = { openPlaylist(hit) },
+                                onAddToPlaylist = { playlistTarget = hit }
                             )
                         }
                     }
@@ -496,7 +506,8 @@ fun SearchScreen(
                             onAdd = { addToQueue(hit) },
                             onPlay = { playHit(hit) },
                             onDownload = { downloadHit(hit) },
-                            onOpenPlaylist = { openPlaylist(hit) }
+                            onOpenPlaylist = { openPlaylist(hit) },
+                            onAddToPlaylist = { playlistTarget = hit }
                         )
                     }
                 }
@@ -544,6 +555,20 @@ fun SearchScreen(
             }
         )
     }
+
+    // Add-to-playlist picker for a search hit
+    val pendingPlaylistTarget = playlistTarget
+    if (pendingPlaylistTarget != null) {
+        AddToPlaylistDialog(
+            hit = pendingPlaylistTarget,
+            playlistRepository = app.playlistRepository,
+            onAdded = { playlistName ->
+                playlistTarget = null
+                notice = "Added to $playlistName"
+            },
+            onDismiss = { playlistTarget = null }
+        )
+    }
 }
 
 /** Reads progress for a single hit and delegates to SearchHitCard. */
@@ -554,7 +579,8 @@ private fun SearchHitCardWithProgress(
     onAdd: () -> Unit,
     onPlay: () -> Unit,
     onDownload: () -> Unit,
-    onOpenPlaylist: (SearchHit) -> Unit = {}
+    onOpenPlaylist: (SearchHit) -> Unit = {},
+    onAddToPlaylist: () -> Unit = {}
 ) {
     val progress = downloadProgress[hit.id]
     SearchHitCard(
@@ -563,7 +589,8 @@ private fun SearchHitCardWithProgress(
         onAdd = onAdd,
         onPlay = onPlay,
         onDownload = onDownload,
-        onOpenPlaylist = onOpenPlaylist
+        onOpenPlaylist = onOpenPlaylist,
+        onAddToPlaylist = onAddToPlaylist
     )
 }
 
@@ -575,7 +602,8 @@ private fun SearchHitCard(
     onAdd: () -> Unit,
     onPlay: () -> Unit,
     onDownload: () -> Unit,
-    onOpenPlaylist: (SearchHit) -> Unit = {}
+    onOpenPlaylist: (SearchHit) -> Unit = {},
+    onAddToPlaylist: () -> Unit = {}
 ) {
     val isDownloading = progress != null
     val percentText = if (isDownloading) "${(progress * 100).toInt()}%" else "Download"
@@ -634,6 +662,13 @@ private fun SearchHitCard(
                         Spacer(Modifier.size(6.dp))
                         Text(percentText)
                     }
+                    OutlinedButton(onClick = onAddToPlaylist) {
+                        Icon(
+                            Icons.Default.List,
+                            contentDescription = "Add to playlist",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -682,4 +717,80 @@ private fun appendHitToQueue(app: CadenceApp, hit: SearchHit): Boolean {
     val alreadyQueued = songs.any { it.id == hit.id }
     repo.save(state, if (alreadyQueued) songs else songs + song)
     return !alreadyQueued
+}
+
+/**
+ * Picker that adds [hit] to an existing user playlist. Playlists are loaded off the
+ * main thread; tapping a row persists the song via [PlaylistRepository.addSong] on IO,
+ * dismisses and reports the playlist name so a notice can be shown. Cancel just closes.
+ */
+@Composable
+private fun AddToPlaylistDialog(
+    hit: SearchHit,
+    playlistRepository: PlaylistRepository,
+    onAdded: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var loading by remember { mutableStateOf(true) }
+    var playlists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        playlists = withContext(Dispatchers.IO) {
+            runCatching { playlistRepository.load() }.getOrDefault(emptyList())
+        }
+        loading = false
+    }
+
+    val addTo: (Playlist) -> Unit = { playlist ->
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                playlistRepository.addSong(
+                    playlist.id,
+                    PlaylistSong(
+                        id = hit.id,
+                        title = hit.title,
+                        artist = hit.artist,
+                        thumbnailUrl = hit.thumbnailUrl,
+                        durationMs = 0,
+                        localUri = null,
+                        source = "youtube"
+                    )
+                )
+            }
+            onAdded(playlist.name)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add to playlist") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                when {
+                    loading -> Text("Loading playlists…")
+                    playlists.isEmpty() -> Text("No playlists yet — create one in Playlists")
+                    else -> playlists.forEach { playlist ->
+                        val count = playlist.songs.size
+                        TextButton(onClick = { addTo(playlist) }) {
+                            Text(
+                                text = "${playlist.name} — $count ${if (count == 1) "song" else "songs"}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }

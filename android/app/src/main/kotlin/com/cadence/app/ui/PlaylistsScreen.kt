@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
@@ -77,6 +78,7 @@ import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.data.PlaylistSong
 import com.cadence.app.playback.PlaybackController
+import com.cadence.app.recommend.ListeningHistory
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -110,6 +112,10 @@ fun PlaylistsScreen(
     var newPlaylistName by remember { mutableStateOf("") }
     var showPlaylistSongs by remember { mutableStateOf(false) }
     val noticeMessage = remember { mutableStateOf<String?>(null) }
+    // Smart-mix history (deduped, newest first) and the playlist-detail revision
+    // counter: bumping the latter reloads the open playlist so newly added songs appear.
+    var mixHistory by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
+    var playlistRevision by remember { mutableIntStateOf(0) }
 
     val downloadRepository: DownloadRepository = app.downloadRepository
     val playlistRepository: PlaylistRepository = app.playlistRepository
@@ -165,6 +171,15 @@ fun PlaylistsScreen(
         loading = false
     }
 
+    // Smart mixes run over the same listening history as the Home tab, loaded once
+    // off the main thread (recentEntries already dedupes by trackId).
+    LaunchedEffect(Unit) {
+        mixHistory = withContext(Dispatchers.IO) {
+            runCatching { app.history.recentEntries(20).distinctBy { it.trackId } }
+                .getOrDefault(emptyList())
+        }
+    }
+
     // Export to clipboard
     val onExport = {
         val json = playlistRepository.exportJson()
@@ -198,6 +213,29 @@ fun PlaylistsScreen(
         }
     }
 
+    // Play a smart mix: entries become the player's media items. The MediaController
+    // calls MUST happen on the main thread (a background-thread call crashes the player).
+    fun playSmartMix(entries: List<ListeningHistory.Entry>) {
+        if (entries.isEmpty()) {
+            noticeMessage.value = "Nothing to play in this mix"
+            return
+        }
+        val mediaController = controller?.controller
+        if (mediaController == null) {
+            noticeMessage.value = "Player not connected"
+            return
+        }
+        scope.launch {
+            val mediaItems = entries.map { entry -> mediaItemForEntry(entry) }
+            withContext(Dispatchers.Main) {
+                mediaController.setMediaItems(mediaItems)
+                mediaController.prepare()
+                mediaController.play()
+            }
+            noticeMessage.value = "Playing ${entries.size} ${if (entries.size == 1) "track" else "tracks"}"
+        }
+    }
+
     // Create new playlist
     val onCreatePlaylist = {
         val newPlaylist = playlistRepository.create(newPlaylistName)
@@ -221,6 +259,8 @@ fun PlaylistsScreen(
             app = app,
             controller = controller,
             playlistId = selectedId,
+            revision = playlistRevision,
+            onRevisionChange = { playlistRevision = it },
             onBack = { showPlaylistSongs = false; selectedPlaylistId = null },
             onAddSong = addSongToPlaylistDialog
         )
@@ -266,6 +306,21 @@ fun PlaylistsScreen(
             )
             }
         }
+
+        // Transient feedback: cover updated, pin toggles, smart-mix playback
+        val notice = noticeMessage.value
+        notice?.let { message ->
+            item(key = "notice") {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                )
+            }
+        }
                 if (loading) {
                     item { Text("Loading playlists…") }
                 } else if (playlists.isEmpty()) {
@@ -284,6 +339,35 @@ fun PlaylistsScreen(
                     }
                     }
                 } else {
+                    // Smart mixes (same history slices as the Home tab) render only
+                    // when there is history to slice — nothing on a fresh install.
+                    if (mixHistory.isNotEmpty()) {
+                        item(key = "smart_mixes") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Smart Mixes",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    contentPadding = PaddingValues(bottom = 4.dp)
+                                ) {
+                                    items(SMART_MIXES, key = { mix -> "mix_${mix.first}" }) { (mixId, mixName) ->
+                                        val entries = smartMixEntries(mixId, mixHistory)
+                                        if (entries.isNotEmpty()) {
+                                            SmartMixChip(
+                                                name = mixName,
+                                                trackCount = entries.size,
+                                                onClick = { playSmartMix(entries) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(playlists, key = { it.id }) { playlist ->
                         PlaylistCard(
                             playlist = playlist,
@@ -340,6 +424,7 @@ fun PlaylistsScreen(
                     AddSongToPlaylistDialog(
                         song = pendingSong,
                         playlistRepository = playlistRepository,
+                        onAdded = { playlistRevision++ },
                         onDismiss = { pendingAddSong = null }
                     )
                 }
@@ -365,7 +450,10 @@ private fun PlaylistCard(
     onPickCover: (String) -> Unit,
     onTogglePin: (String, Boolean) -> Unit
 ) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onSelect
+    ) {
         Row(modifier = Modifier.padding(16.dp)) {
             // Cover thumbnail
             Box(
@@ -525,12 +613,14 @@ private fun PlaylistSongsScreen(
     app: CadenceApp,
     controller: PlaybackController?,
     playlistId: String,
+    /** Revision owned by the list screen: bumping it re-reads the playlist from disk. */
+    revision: Int,
+    onRevisionChange: (Int) -> Unit,
     onBack: () -> Unit,
     onAddSong: (PlaylistSong) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var revision by remember { mutableIntStateOf(0) }
     var downloading by remember { mutableStateOf<Boolean>(false) }
     var downloadError by remember { mutableStateOf<String?>(null) }
     var loaded by remember { mutableStateOf(false) }
@@ -693,7 +783,7 @@ private fun PlaylistSongsScreen(
                                 onAddToPlaylist = onAddSong,
                                 onRemove = {
                                     app.playlistRepository.removeSong(playlistId, it.id)
-                                    revision++
+                                    onRevisionChange(revision + 1)
                                 }
                             )
                         }
@@ -784,6 +874,7 @@ private fun PlaylistSongCard(
 private fun AddSongToPlaylistDialog(
     song: PlaylistSong,
     playlistRepository: PlaylistRepository,
+    onAdded: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var newPlaylistName by remember { mutableStateOf("") }
@@ -834,10 +925,12 @@ private fun AddSongToPlaylistDialog(
             TextButton(onClick = {
                 if (selectedPlaylistId != null) {
                     playlistRepository.addSong(selectedPlaylistId!!, song)
+                    onAdded()
                     onDismiss()
                 } else if (newPlaylistName.isNotBlank()) {
                     val newPly = playlistRepository.create(newPlaylistName)
                     playlistRepository.addSong(newPly.id, song)
+                    onAdded()
                     onDismiss()
                 }
             }) {
@@ -881,4 +974,81 @@ private fun ConfirmDeleteDialog(
 private fun Int.formatDuration(): String {
     val totalSeconds = this / 1000
     return String.format("%d:%02d", totalSeconds / 60, totalSeconds % 60)
+}
+
+/** The four smart mixes offered on the Playlists tab, in display order. */
+private val SMART_MIXES: List<Pair<String, String>> = listOf(
+    "discover_weekly" to "Discover Weekly",
+    "daily_mix_1" to "Daily Mix 1",
+    "daily_mix_2" to "Daily Mix 2",
+    "liked" to "Liked"
+)
+
+/**
+ * The history-entry subsets behind the smart mixes — the same slices the Home tab
+ * uses: the most recent 10, the most recent 5, entries 6-10 and completed plays
+ * (falling back to everything when nothing has been completed yet).
+ */
+private fun smartMixEntries(
+    mixId: String,
+    entries: List<ListeningHistory.Entry>
+): List<ListeningHistory.Entry> =
+    when (mixId) {
+        "discover_weekly" -> entries.take(10)
+        "daily_mix_1" -> entries.take(5)
+        "daily_mix_2" -> entries.drop(5).take(5)
+        "liked" -> {
+            val completed = entries.filter { it.completedMs > 0 }
+            if (completed.isNotEmpty()) completed else entries
+        }
+        else -> emptyList()
+    }
+
+/**
+ * Build the media item for a history entry: `app://<trackId>` for online tracks
+ * (entries never carry a local file), with title/artist/artwork metadata.
+ */
+private fun mediaItemForEntry(entry: ListeningHistory.Entry): MediaItem {
+    val metadataBuilder = MediaMetadata.Builder()
+        .setTitle(entry.title ?: "Unknown")
+        .setArtist(entry.artist ?: "Unknown Artist")
+    entry.thumbnailUrl?.let { url -> metadataBuilder.setArtworkUri(Uri.parse(url)) }
+    return MediaItem.Builder()
+        .setUri(android.net.Uri.parse("app://${entry.trackId}"))
+        .setMediaId(entry.trackId)
+        .setMediaMetadata(metadataBuilder.build())
+        .build()
+}
+
+/** Compact smart-mix tile for the Playlists tab's horizontal row. */
+@Composable
+private fun SmartMixChip(
+    name: String,
+    trackCount: Int,
+    onClick: () -> Unit
+) {
+    ElevatedCard(
+        onClick = onClick,
+        modifier = Modifier.size(width = 132.dp, height = 76.dp),
+        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = name,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+            Text(
+                text = "$trackCount ${if (trackCount == 1) "track" else "tracks"}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
 }
