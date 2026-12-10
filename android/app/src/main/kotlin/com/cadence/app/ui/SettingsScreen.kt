@@ -102,7 +102,8 @@ private val PREFERRED_GENRE_CHOICES = listOf(
 )
 
 /**
- * Settings tab: controls for all [AppSettings] knobs plus the 6 new player/UX settings.
+ * Settings tab: controls for the remaining [AppSettings] knobs (playback, theme,
+ * lyrics, audio quality, listening preferences) plus Spotify sync.
  * Theme change takes effect immediately — MainActivity reads prefs on recomposition.
  */
 @Composable
@@ -205,34 +206,6 @@ fun SettingsScreen(
             }
         }
         item {
-            SectionHeader("Model")
-        }
-        item {
-            SettingsCard {
-                SettingSliderRow(
-                    label = "Model temperature",
-                    value = settings.modelTemperature
-                ) { persist(settings.copy(modelTemperature = it)) }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                SettingSliderRow(
-                    label = "Novelty weight",
-                    value = settings.noveltyWeight
-                ) { persist(settings.copy(noveltyWeight = it)) }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                SettingSliderRow(
-                    label = "Freshness weight",
-                    value = settings.freshnessWeight
-                ) { persist(settings.copy(freshnessWeight = it)) }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                SettingSliderRow(
-                    label = "Diversity weight",
-                    value = settings.diversityWeight
-                ) { persist(settings.copy(diversityWeight = it)) }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-            }
-        }
-
-        item {
             SectionHeader("Playback & queue")
         }
         item {
@@ -244,14 +217,6 @@ fun SettingsScreen(
                     min = 0,
                     max = 8
                 ) { persist(settings.copy(maxConsecutiveErrors = it)) }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                SettingStepperRow(
-                    label = "Resolution retries",
-                    subtitle = "Extra URL resolution attempts per track",
-                    value = settings.resolutionRetryCount,
-                    min = 0,
-                    max = 8
-                ) { persist(settings.copy(resolutionRetryCount = it)) }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 SettingStepperRow(
                     label = "Stream cache TTL",
@@ -268,14 +233,6 @@ fun SettingsScreen(
                     min = 0,
                     max = 20
                 ) { persist(settings.copy(queueLookahead = it)) }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                SettingStepperRow(
-                    label = "Sleep timer minutes",
-                    subtitle = "0 = off; sets timer when selected",
-                    value = settings.sleepTimerMinutes,
-                    min = 0,
-                    max = 60
-                ) { persist(settings.copy(sleepTimerMinutes = it)) }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             }
         }
@@ -320,18 +277,6 @@ fun SettingsScreen(
                     subtitle = "Keep the queue filled with fresh picks",
                     checked = settings.autoQueueEnabled
                 ) { persist(settings.copy(autoQueueEnabled = it)) }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                SettingSwitchRow(
-                    label = "Local first",
-                    subtitle = "Prefer local files over online streams",
-                    checked = settings.localFirst
-                ) { persist(settings.copy(localFirst = it)) }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                SettingSwitchRow(
-                    label = "Lock screen controls",
-                    subtitle = "Show playback controls on the lock screen",
-                    checked = settings.enableLockScreenControls
-                ) { persist(settings.copy(enableLockScreenControls = it)) }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 SettingSwitchRow(
                     label = "Lyrics",

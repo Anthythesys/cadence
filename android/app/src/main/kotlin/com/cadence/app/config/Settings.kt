@@ -12,25 +12,17 @@ import kotlinx.serialization.json.Json
  */
 @Serializable
 data class AppSettings(
-    val modelTemperature: Float = 0.8f,
-    val noveltyWeight: Float = 0.25f,
-    val freshnessWeight: Float = 0.25f,
-    val diversityWeight: Float = 0.25f,
     val maxConsecutiveErrors: Int = 3,
-    val resolutionRetryCount: Int = 2,
+    // Real consumer: playback/StreamUrlCache takes this as a constructor arg
+    // (CadenceApp builds the cache — wire settings.streamCacheTtlMinutes there).
     val streamCacheTtlMinutes: Int = 10,
     val autoQueueEnabled: Boolean = true,
     val queueLookahead: Int = 5,
     val audioQuality: String = "high",
-    val localFirst: Boolean = false,
-    val enableLockScreenControls: Boolean = true,
     // --- New player/UX settings (all defaulted so old pref blobs load cleanly) ---
     val themeMode: String = "system",        // "system" | "light" | "dark"
-    val sleepTimerMinutes: Int = 0,          // 0 = off
-    val gaplessPlayback: Boolean = true,
     val normalizeVolume: Boolean = true,
     val lyricsEnabled: Boolean = true,
-    val downloadWifiOnly: Boolean = true,
     // --- Spotify integration (defaults keep old JSON loadable) ---
     val spotifyClientId: String = "",
     val spotifyAccessToken: String = "",
