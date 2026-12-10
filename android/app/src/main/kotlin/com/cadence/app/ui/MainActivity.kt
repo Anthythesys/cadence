@@ -65,6 +65,7 @@ import com.cadence.app.CadenceApp
 import com.cadence.app.config.SettingsStore
 import com.cadence.app.playback.PlaybackController
 import com.cadence.app.ui.SpotifyAuth
+import com.cadence.app.update.UpdateBanner
 
 private const val PREFERENCES_FILE = "com.cadence.app.prefs"
 
@@ -299,6 +300,10 @@ private fun CadenceScaffold(
                 2 -> SearchScreen(app = app, controller = controller)
                 else -> PlaylistsScreen(app = app, controller = controller)
             }
+            // In-app update banner (GitHub releases); renders itself only when a
+            // newer release is available. The silent 6h-throttled check runs from
+            // CadenceApp.onCreate.
+            UpdateBanner(app = app, modifier = Modifier.fillMaxWidth().padding(8.dp))
         }
     }
 

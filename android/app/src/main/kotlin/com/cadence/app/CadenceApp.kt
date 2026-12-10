@@ -20,6 +20,8 @@ import com.cadence.app.source.SpotifyTrackResolver
 import com.cadence.app.source.YouTubeMusicBackend
 import com.cadence.app.source.YouTubeSearch
 import com.cadence.app.source.spotify.SpotifyApi
+import com.cadence.app.update.UpdateChecker
+import com.cadence.app.update.UpdateRepository
 import com.metrolist.innertubex.extraction.generateClientPlaybackNonce
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -39,6 +41,10 @@ class CadenceApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // Silent update check: throttled to one GitHub call every 6h, nothing on screen
+        // until a newer release is actually found (see update/UpdateChecker).
+        updateRepository
+        UpdateChecker.checkOnStartup(this)
     }
 
     override fun newImageLoader(): ImageLoader {
@@ -111,5 +117,7 @@ class CadenceApp : Application(), ImageLoaderFactory {
         }
     }
     val spotifyApi: SpotifyApi by lazy { spotifyClient }
+    // In-app updates: polls the public GitHub releases API, no auth, degrades silently.
+    val updateRepository: UpdateRepository by lazy { UpdateRepository(applicationContext) }
     val spotifyResolver: SpotifyTrackResolver by lazy { SpotifyTrackResolver(youtubeSearch::search) }
 }

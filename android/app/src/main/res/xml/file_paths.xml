@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Grants read access to the APKs staged in <cache-dir>/updates so the system package
+  installer can consume them via a content:// URI (UpdateRepository.installIntent).
+  Kept to this single directory: nothing else in the cache is ever shared.
+-->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>
