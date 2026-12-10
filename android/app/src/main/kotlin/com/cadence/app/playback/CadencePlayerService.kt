@@ -263,73 +263,72 @@ class CadencePlayerService : MediaLibraryService() {
     private fun attemptAutoQueue() {
         if (settings?.autoQueueEnabled != true) return
         val player = this.player ?: return
-        val queueRepo = CadenceApp.getInstance(this)?.queueRepository
-        queueRepo?.let { repo ->
-            val loaded = repo.load()
-            val (state, songs) = loaded ?: return
-            // Get current playlist size from player
-            val currentMediaItem = player.currentMediaItem
-            val itemsCount = if (currentMediaItem != null) 1 else playlistItemCount
-            // Calculate remaining items in queue not yet played
-            val remaining = songs.size - itemsCount.coerceIn(0, songs.size)
-            val lookahead = settings?.queueLookahead ?: 5
-            if (remaining > lookahead) return // we still have buffer
-            // Determine the current video id for dedup when mapping from mediaId/uri
-            val currentVideoId = player.currentMediaItem?.mediaId ?: ""
-            val videoIdClean = if (currentVideoId.startsWith("app://")) {
-                currentVideoId.substring(6)
-            } else currentVideoId
-            // Build candidate pool: recent history entries + playlist songs not in queue
-            val app = CadenceApp.getInstance(this)
-            val recentEntries = app?.history?.recentEntries(50) ?: emptyList()
-            val playlistSongs = app?.playlistRepository?.load() ?: emptyList()
-            // Build pool of candidate QueuedSongs from pool that aren't already in queue
-            val existingIds = songs.map { it.id }
-            val candidates = mutableListOf<QueuedSong>()
-            // Add recent history entries not already in queue
-            for (entry in recentEntries) {
-                if (!existingIds.contains(entry.trackId)) {
-                    candidates.add(QueuedSong(
-                        id = entry.trackId,
-                        title = entry.title ?: "",
-                        artist = entry.artist ?: "",
-                        durationMs = 0, // ListeningHistory.Entry has no durationMs; use 0 for unknown
-                        localUri = null,
-                        needsResolution = true,
-                        source = "youtube"
-                    ))
-                }
-            }
-            // Add playlist songs not already in queue
-            for (playlist in playlistSongs) {
-                for (ps in playlist.songs) {
-                    if (!existingIds.contains(ps.id)) {
-                        candidates.add(QueuedSong(
-                            id = ps.id,
-                            title = ps.title,
-                            artist = ps.artist,
-                            durationMs = ps.durationMs,
-                            localUri = ps.localUri,
-                            needsResolution = ps.localUri == null,
-                            source = ps.source
-                        ))
-                    }
-                }
-            }
-            // Limit to lookahead count
-            val needed = (lookahead - itemsCount.coerceIn(0, songs.size)).coerceIn(0, candidates.size)
-            val toAdd = candidates.take(needed)
-            if (toAdd.isNotEmpty()) {
-                Log.d(tag, "Auto-queue adding ${toAdd.size} songs (remaining ${remaining})")
-                // Start from current end index + 1
-                val newIndex = state.index + songs.size
-                repo.replaceAll(
-                    songs + toAdd,
-                    currentIndex = newIndex,
-                    positionMs = state.positionMs
+        if (player.currentMediaItem == null) return
+        val lookahead = settings?.queueLookahead ?: 5
+        // Remaining items AFTER the current one in the LIVE timeline (the player is the
+        // source of truth); the persisted file is mirrored from it by persistTimeline().
+        val remaining = (player.mediaItemCount - 1 - player.currentMediaItemIndex).coerceAtLeast(0)
+        if (remaining > lookahead) return // we still have buffer
+
+        val liveIds = (0 until player.mediaItemCount)
+            .mapNotNull { player.getMediaItemAt(it).mediaId }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+        // Build candidate pool: recent history entries + playlist songs, minus anything
+        // already in the live timeline (and minus rows with no id, which can never play).
+        val app = CadenceApp.getInstance(this)
+        val recentEntries = app?.history?.recentEntries(50) ?: emptyList()
+        val playlistSongs = app?.playlistRepository?.load() ?: emptyList()
+        val candidates = mutableListOf<QueuedSong>()
+        for (entry in recentEntries) {
+            if (entry.trackId.isBlank() || liveIds.contains(entry.trackId)) continue
+            candidates.add(
+                QueuedSong(
+                    id = entry.trackId,
+                    title = entry.title ?: "",
+                    artist = entry.artist ?: "",
+                    durationMs = 0,
+                    localUri = null,
+                    needsResolution = true,
+                    source = "youtube"
+                )
+            )
+        }
+        for (playlist in playlistSongs) {
+            for (ps in playlist.songs) {
+                if (ps.id.isBlank() || liveIds.contains(ps.id)) continue
+                candidates.add(
+                    QueuedSong(
+                        id = ps.id,
+                        title = ps.title,
+                        artist = ps.artist,
+                        durationMs = ps.durationMs,
+                        localUri = ps.localUri,
+                        needsResolution = ps.localUri == null,
+                        source = ps.source
+                    )
                 )
             }
         }
+        val toAdd = candidates.distinctBy { it.id }.take(lookahead - remaining)
+        if (toAdd.isEmpty()) return
+
+        Log.d(tag, "Auto-queue adding ${toAdd.size} songs (remaining $remaining)")
+        // Append to the PLAYER so the timeline actually grows; the resulting
+        // onTimelineChanged persists the mirrored queue with the live index.
+        // Listener callbacks already run on the app main thread.
+        player.addMediaItems(
+            toAdd.map { song ->
+                com.cadence.app.playback.buildMediaItem(
+                    id = song.id,
+                    title = song.title,
+                    artist = song.artist,
+                    thumbnailUrl = null,
+                    localFile = song.localUri?.let { java.io.File(it) }
+                )
+            }
+        )
     }
 
     /**
