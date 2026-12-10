@@ -163,6 +163,12 @@ fun HomeScreen(
     var historyEntries by remember {
         mutableStateOf<List<ListeningHistory.Entry>>(emptyList())
     }
+    // The "Liked" smart-mix tile is not a history slice: it shows the real
+    // LikedSongsRepository contents. Blank track ids cannot resolve, so they are
+    // dropped when the list is loaded.
+    var likedEntries by remember {
+        mutableStateOf<List<ListeningHistory.Entry>>(emptyList())
+    }
     var sectionsLoading by remember { mutableStateOf(false) }
 
     // Recommended smart mix state (Spotify-based)
@@ -304,6 +310,24 @@ fun HomeScreen(
             val historyDeferred = async(Dispatchers.IO) {
                 runCatching { app.history.recentEntries(20) }.onSuccess { historyEntries = it }
             }
+            val likedDeferred = async(Dispatchers.IO) {
+                runCatching {
+                    app.likedSongs.entries()
+                }.onSuccess { liked ->
+                    likedEntries = liked
+                        .filter { song -> song.id.isNotBlank() }
+                        .map { song ->
+                            ListeningHistory.Entry(
+                                trackId = song.id,
+                                completedMs = 0,
+                                timestamp = song.timestamp,
+                                title = song.title,
+                                artist = song.artist,
+                                thumbnailUrl = song.thumbnailUrl
+                            )
+                        }
+                }
+            }
             val spotifyDeferred = async(Dispatchers.IO) {
                 try {
                     val token = prefs.getString("spotify_access_token", "") ?: ""
@@ -374,7 +398,7 @@ fun HomeScreen(
                     recommendedLoading = false
                 }
             }
-            awaitAll(playlistsDeferred, historyDeferred, spotifyDeferred)
+            awaitAll(playlistsDeferred, historyDeferred, spotifyDeferred, likedDeferred)
         }
 
         // ── Speed Dial source pool: the local song universe ──────────
@@ -461,6 +485,10 @@ fun HomeScreen(
 
                     MediaItem.Builder()
                         .setUri(android.net.Uri.parse(uri))
+                        // The service records history from the mediaId: without it,
+                        // plays land as history rows with trackId "" (which break
+                        // the smart mixes and Recently Played keys).
+                        .setMediaId(entry.trackId)
                         .setMediaMetadata(meta.build())
                         .build()
                 }
@@ -519,7 +547,7 @@ fun HomeScreen(
 
                     val meta = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
                     song.thumbnailUrl?.let { url -> meta.setArtworkUri(android.net.Uri.parse(url)) }
-                    MediaItem.Builder().setUri(uri).setMediaMetadata(meta.build()).build()
+                    MediaItem.Builder().setUri(uri).setMediaId(song.id).setMediaMetadata(meta.build()).build()
                 }
 
                 // MediaController methods MUST be called on main thread
@@ -650,11 +678,16 @@ fun HomeScreen(
                     )
                 }
                 item(key = "mix_liked") {
+                    // "Liked" is the LikedSongsRepository, not a history slice: the
+                    // tile and click-play both use the real liked entries (blank
+                    // ids already dropped at load, filtered again before playing).
                     SmartMixTile(
                         mixId = "liked", name = "Liked", idx = 4,
                         colors = smartMixColors,
-                        history = historyEntries,
-                        onClick = { playEntryListCallback(entriesForMix("liked", historyEntries)) }
+                        history = likedEntries,
+                        onClick = {
+                            playEntryListCallback(likedEntries.filter { it.trackId.isNotBlank() })
+                        }
                     )
                 }
 

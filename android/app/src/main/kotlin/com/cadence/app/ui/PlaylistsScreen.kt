@@ -82,6 +82,7 @@ import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.data.PlaylistSong
 import com.cadence.app.playback.PlaybackController
+import com.cadence.app.playback.QueuedSong
 import com.cadence.app.recommend.ListeningHistory
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
@@ -126,6 +127,9 @@ fun PlaylistsScreen(
     // Smart-mix history (deduped, newest first) and the playlist-detail revision
     // counter: bumping the latter reloads the open playlist so newly added songs appear.
     var mixHistory by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
+    // The "Liked" smart mix reads LikedSongsRepository instead of guessing from
+    // history: rows without a trackId cannot resolve, so they are dropped here.
+    var likedEntries by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
     var playlistRevision by remember { mutableIntStateOf(0) }
 
     val downloadRepository: DownloadRepository = app.downloadRepository
@@ -184,11 +188,29 @@ fun PlaylistsScreen(
 
     // Smart mixes run over the same listening history as the Home tab, loaded once
     // off the main thread (recentEntries already dedupes by trackId).
+    // The "Liked" mix is not a history slice: it is the real LikedSongsRepository
+    // contents, mapped to entries so the detail screen / player can use them.
     LaunchedEffect(Unit) {
-        mixHistory = withContext(Dispatchers.IO) {
-            runCatching { app.history.recentEntries(20).distinctBy { it.trackId } }
+        val loaded = withContext(Dispatchers.IO) {
+            val history = runCatching { app.history.recentEntries(20).distinctBy { it.trackId } }
                 .getOrDefault(emptyList())
+            val liked = runCatching { app.likedSongs.entries() }
+                .getOrDefault(emptyList())
+                .filter { song -> song.id.isNotBlank() }
+                .map { song ->
+                    ListeningHistory.Entry(
+                        trackId = song.id,
+                        completedMs = 0,
+                        timestamp = song.timestamp,
+                        title = song.title,
+                        artist = song.artist,
+                        thumbnailUrl = song.thumbnailUrl
+                    )
+                }
+            history to liked
         }
+        mixHistory = loaded.first
+        likedEntries = loaded.second
     }
 
     // Counts for the two synthetic playlists above the user list. The detail
@@ -240,8 +262,11 @@ fun PlaylistsScreen(
 
     // Play a smart mix: entries become the player's media items. The MediaController
     // calls MUST happen on the main thread (a background-thread call crashes the player).
+    // Entries without a trackId (legacy history rows, blank-id liked rows) cannot
+    // resolve, so they are dropped here too — the list never shows them.
     fun playSmartMix(entries: List<ListeningHistory.Entry>) {
-        if (entries.isEmpty()) {
+        val playable = entries.filter { it.trackId.isNotBlank() }
+        if (playable.isEmpty()) {
             noticeMessage.value = "Nothing to play in this mix"
             return
         }
@@ -251,13 +276,34 @@ fun PlaylistsScreen(
             return
         }
         scope.launch {
-            val mediaItems = entries.map { entry -> mediaItemForEntry(entry) }
+            // Persist the played list to the queue repo first (blocking IO), so the
+            // Queue tab shows this mix immediately — the controller alone never
+            // touches queue.json. Mix entries are online tracks, so they keep the
+            // needs-resolution flag and no local file.
+            withContext(Dispatchers.IO) {
+                app.queueRepository.replaceAll(
+                    playable.map { entry ->
+                        QueuedSong(
+                            id = entry.trackId,
+                            title = entry.title ?: "Unknown",
+                            artist = entry.artist ?: "Unknown Artist",
+                            durationMs = 0,
+                            localUri = null,
+                            needsResolution = true,
+                            source = "youtube"
+                        )
+                    },
+                    0,
+                    0L
+                )
+            }
+            val mediaItems = playable.map { entry -> mediaItemForEntry(entry) }
             withContext(Dispatchers.Main) {
                 mediaController.setMediaItems(mediaItems)
                 mediaController.prepare()
                 mediaController.play()
             }
-            noticeMessage.value = "Playing ${entries.size} ${if (entries.size == 1) "track" else "tracks"}"
+            noticeMessage.value = "Playing ${playable.size} ${if (playable.size == 1) "track" else "tracks"}"
         }
     }
 
@@ -299,7 +345,7 @@ fun PlaylistsScreen(
             MixSongsScreen(
                 mixId = openMix,
                 mixName = mixNameFor(openMix),
-                entries = smartMixEntries(openMix, mixHistory),
+                entries = smartMixEntries(openMix, mixHistory, likedEntries),
                 controller = controller,
                 notice = noticeMessage,
                 onBack = { openMixId = null },
@@ -390,9 +436,10 @@ fun PlaylistsScreen(
                     }
                     }
                 } else {
-                    // Smart mixes (same history slices as the Home tab) render only
-                    // when there is history to slice — nothing on a fresh install.
-                    if (mixHistory.isNotEmpty()) {
+                    // Smart mixes render when there is anything to slice: recent
+                    // history for the three history mixes, or liked songs for the
+                    // "Liked" mix (which reads LikedSongsRepository, not history).
+                    if (mixHistory.isNotEmpty() || likedEntries.isNotEmpty()) {
                         item(key = "smart_mixes") {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Text(
@@ -406,7 +453,7 @@ fun PlaylistsScreen(
                                     contentPadding = PaddingValues(bottom = 4.dp)
                                 ) {
                                     items(SMART_MIXES, key = { mix -> "mix_${mix.first}" }) { (mixId, mixName) ->
-                                        val entries = smartMixEntries(mixId, mixHistory)
+                                        val entries = smartMixEntries(mixId, mixHistory, likedEntries)
                                         if (entries.isNotEmpty()) {
                                             SmartMixChip(
                                                 name = mixName,
@@ -888,9 +935,40 @@ private fun PlaylistSongsScreen(
                                     .build()
                             }
                             if (mediaItems.isNotEmpty()) {
-                                controller?.controller?.setMediaItems(mediaItems)
-                                controller?.controller?.prepare()
-                                controller?.controller?.play()
+                                val mediaController = controller?.controller
+                                if (mediaController != null) {
+                                    scope.launch {
+                                        // Persist the played list to the queue repo first
+                                        // (blocking IO), so the Queue tab shows what plays —
+                                        // the controller alone never touches queue.json.
+                                        // Each song keeps its own localUri / source.
+                                        withContext(Dispatchers.IO) {
+                                            app.queueRepository.replaceAll(
+                                                songs.map { song ->
+                                                    QueuedSong(
+                                                        id = song.id,
+                                                        title = song.title,
+                                                        artist = song.artist,
+                                                        durationMs = song.durationMs,
+                                                        localUri = song.localUri,
+                                                        // No local file is exactly the track
+                                                        // that needs the player to resolve it.
+                                                        needsResolution = song.localUri == null,
+                                                        source = song.source
+                                                    )
+                                                },
+                                                0,
+                                                0L
+                                            )
+                                        }
+                                        // Controller calls MUST happen on the main thread.
+                                        withContext(Dispatchers.Main) {
+                                            mediaController.setMediaItems(mediaItems)
+                                            mediaController.prepare()
+                                            mediaController.play()
+                                        }
+                                    }
+                                }
                             }
                         }
                     ) {
@@ -1058,21 +1136,24 @@ private val SMART_MIXES: List<Pair<String, String>> = listOf(
 
 /**
  * The history-entry subsets behind the smart mixes — the same slices the Home tab
- * uses: the most recent 10, the most recent 5, entries 6-10 and completed plays
- * (falling back to everything when nothing has been completed yet).
+ * uses: the most recent 10, the most recent 5 and entries 6-10.
+ *
+ * "liked" is the exception: it is NOT a history slice. Every completedMs on this
+ * device's history is 0, so the old `completedMs > 0` heuristic (with its
+ * "fallback to all history") reported unliked tracks as Liked. The mix is now the
+ * real LikedSongsRepository contents, already mapped to entries (blank ids
+ * dropped) by the caller; [likedEntries] is that list.
  */
 private fun smartMixEntries(
     mixId: String,
-    entries: List<ListeningHistory.Entry>
+    entries: List<ListeningHistory.Entry>,
+    likedEntries: List<ListeningHistory.Entry> = emptyList()
 ): List<ListeningHistory.Entry> =
     when (mixId) {
         "discover_weekly" -> entries.take(10)
         "daily_mix_1" -> entries.take(5)
         "daily_mix_2" -> entries.drop(5).take(5)
-        "liked" -> {
-            val completed = entries.filter { it.completedMs > 0 }
-            if (completed.isNotEmpty()) completed else entries
-        }
+        "liked" -> likedEntries.filter { it.trackId.isNotBlank() }
         else -> emptyList()
     }
 
@@ -1570,6 +1651,30 @@ private fun playSongs(
     }
     scope.launch {
         val mediaItems = withContext(Dispatchers.IO) {
+            // Persist the played list to the queue repo first (blocking IO), so the
+            // Queue tab shows exactly what plays — the controller alone never touches
+            // queue.json. Downloaded rows own their local file (local path, no
+            // resolution needed); history rows play through app://<id>.
+            app.queueRepository.replaceAll(
+                songs.map { song ->
+                    val localUri = if (song.isLocal) {
+                        app.downloadRepository.localPath(song.id)?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                    QueuedSong(
+                        id = song.id,
+                        title = song.title,
+                        artist = song.artist,
+                        durationMs = 0,
+                        localUri = localUri,
+                        needsResolution = localUri == null,
+                        source = "youtube"
+                    )
+                },
+                0,
+                0L
+            )
             songs.map { song -> mediaItemForSong(song, app) }
         }
         withContext(Dispatchers.Main) {
