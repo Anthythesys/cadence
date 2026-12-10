@@ -46,6 +46,7 @@ data class GitHubRelease(
  * @param apkUrl    Direct download URL of the release's first `.apk` asset.
  * @param sizeBytes Asset size as reported by GitHub, when present.
  */
+@Serializable
 data class UpdateInfo(
     val tagName: String,
     val title: String,
