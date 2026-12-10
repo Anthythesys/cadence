@@ -4,10 +4,12 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
@@ -555,8 +559,16 @@ private fun moveQueuedSong(
 
 /**
  * Build the media item for a queued song: local file if present, else `app://`.
+ *
+ * Returns null when the song has no id: `app://` with an empty host is unresolvable, so
+ * handing such an item to the player would fail the whole session. Callers must drop
+ * nulls instead of enqueuing them.
  */
-private fun mediaItemFor(song: QueuedSong): MediaItem {
+private fun mediaItemFor(song: QueuedSong): MediaItem? {
+    if (song.id.isBlank()) {
+        Log.w("library", "Skipped a track with no id: “${song.title}”")
+        return null
+    }
     val uri = if (!song.localUri.isNullOrBlank()) {
         android.net.Uri.fromFile(java.io.File(song.localUri!!))
     } else {
@@ -588,10 +600,25 @@ private fun playQueuedSong(
 ) {
     val mediaController = controller?.controller ?: return
     scope.launch {
-        val items = withContext(Dispatchers.IO) { songs.map { mediaItemFor(it) } }
-        val index = startIndex.takeIf { it >= 0 } ?: 0
+        // Songs recorded without a media id build an `app://` URI with an empty host,
+        // which cannot be resolved — drop them (and log the notice) so one malformed row
+        // can never break the session.
+        val playable = songs.filter { it.id.isNotBlank() }
+        if (playable.size != songs.size) {
+            Log.w(
+                "library",
+                "Skipped a track with no id (${songs.size - playable.size} row(s) dropped)"
+            )
+        }
+        val items = withContext(Dispatchers.IO) { playable.mapNotNull { mediaItemFor(it) } }
+        if (items.isEmpty()) return@launch
+        // Keep the tapped row playable after the filter: its new index is the number of
+        // playable songs that precede it.
+        val oldIndex = startIndex.takeIf { it >= 0 } ?: 0
+        val safeIndex = songs.take(oldIndex).count { it.id.isNotBlank() }
+            .coerceIn(0, items.lastIndex)
         withContext(Dispatchers.Main) {
-            mediaController.setMediaItems(items, index, 0L)
+            mediaController.setMediaItems(items, safeIndex, 0L)
             mediaController.prepare()
             mediaController.play()
         }
@@ -630,7 +657,10 @@ private fun QueuedSongCard(
         colors = CardDefaults.elevatedCardColors(containerColor = containerColor)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
@@ -649,7 +679,13 @@ private fun QueuedSongCard(
                 // No icon placeholder — plain colored square when there is no artwork
             }
             Spacer(Modifier.size(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            // Guaranteed floor for the title so a narrow (portrait) card can never collapse
+            // the text to zero width; the text ellipsizes instead of disappearing.
+            Column(
+                modifier = Modifier
+                    .weight(2f)
+                    .widthIn(min = 120.dp)
+            ) {
                 Text(
                     text = song.title,
                     style = MaterialTheme.typography.titleSmall,
@@ -695,7 +731,13 @@ private fun QueuedSongCard(
                 }
             }
             Spacer(Modifier.size(12.dp))
+            // The five row actions (~232 dp) are wider than a portrait card can show at
+            // once, so the cluster scrolls horizontally instead of stealing the width the
+            // title needs: every action stays reachable in portrait and in landscape.
             Row(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {

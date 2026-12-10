@@ -125,8 +125,15 @@ class CadencePlayerService : MediaLibraryService() {
         }
 
         // Any caller (Controller / library screen) that hands the player a new playlist
-        // updates the timeline; keep the persisted queue's artwork in sync with it.
+        // updates the timeline; keep the persisted queue's index and artwork in sync with it.
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            player?.let { exoPlayer ->
+                val currentItem = exoPlayer.currentMediaItem
+                if (currentItem != null) {
+                    queueIndex = exoPlayer.currentMediaItemIndex.coerceIn(0, (exoPlayer.mediaItemCount - 1).coerceAtLeast(0))
+                    queuePositionMs = exoPlayer.currentPosition
+                }
+            }
             persistTimeline()
         }
 
@@ -230,6 +237,13 @@ class CadencePlayerService : MediaLibraryService() {
         artist: String? = null,
         thumbnailUrl: String? = null
     ) {
+        // An id-less media item could not be resolved when it played, so it must not
+        // become an id-less history row either — that row is what re-seeded the empty
+        // host (`app://`) URIs that break playback.
+        if (trackId.isBlank()) {
+            Log.w(tag, "Skipped a history record with no track id")
+            return
+        }
         serviceScope.launch {
             try {
                 CadenceApp.getInstance(this@CadencePlayerService)?.history?.record(
@@ -319,13 +333,19 @@ class CadencePlayerService : MediaLibraryService() {
     }
 
     /**
-     * Reads the player's current timeline and copies the metadata it holds (artwork above
-     * all, plus title/artist/duration when the stored song lacks them) back into
-     * [QueueRepository], so queue.json keeps real artwork once the UI enqueues a track
-     * the repository doesn't know the artwork for. The timeline is snapshotted on the
-     * main thread (player calls aren't thread-safe) and the file write happens on
-     * [Dispatchers.IO]. Never invents items and never empties the persisted queue: an
-     * empty timeline or a missing repository is simply a no-op.
+     * Makes the persisted queue mirror the player's live timeline.
+     *
+     * The player is the source of truth: [enriched] contains every playable item in the
+     * timeline, including ones [QueueRepository] has never seen, and drops rows that are
+     * no longer in the timeline. Rows that already exist keep their persisted metadata
+     * and only absorb metadata the player holds (artwork above all, plus
+     * title/artist/duration when the stored song lacks them). The live queue index and
+     * position are persisted with that list, so the Queue tab's "now playing" row and
+     * restart resume point follow the player.
+     *
+     * The timeline is snapshotted on the main thread (player calls aren't thread-safe)
+     * and the file write happens on [Dispatchers.IO]. A blank-id item is not playable
+     * and is skipped.
      */
     private fun persistTimeline() {
         val exoPlayer = player ?: return
@@ -334,31 +354,59 @@ class CadencePlayerService : MediaLibraryService() {
             timeline.add(exoPlayer.getMediaItemAt(i))
         }
         if (timeline.isEmpty()) return
+        val liveIndex = queueIndex
+        val livePositionMs = queuePositionMs
         serviceScope.launch {
             try {
                 val repo = CadenceApp.getInstance(this@CadencePlayerService)?.queueRepository ?: return@launch
-                val loaded = repo.load() ?: return@launch
-                val (state, songs) = loaded
-                if (songs.isEmpty()) return@launch
-                val enriched = songs.map { song ->
-                    val item = timeline.firstOrNull { it.matchesQueuedSong(song) }
-                    song.copy(
-                        title = item.songTitleOr(song.title),
-                        artist = item.songArtistOr(song.artist),
-                        durationMs = if (song.durationMs > 0 || item == null) {
-                            song.durationMs
-                        } else {
-                            (item.mediaMetadata.durationMs ?: 0L).toInt().coerceAtLeast(0)
-                        },
-                        thumbnailUrl = song.thumbnailUrl?.takeIf { it.isNotBlank() }
-                            ?: item?.mediaMetadata?.artworkUri?.toString()?.takeIf { it.isNotBlank() }
-                    )
+                val (state, songs) = repo.load() ?: return@launch
+                val enriched = timeline.mapNotNull { item ->
+                    if (item.mediaId.isBlank()) {
+                        Log.w(tag, "Skipped a queue item with no track id")
+                        return@mapNotNull null
+                    }
+                    val existing = songs.firstOrNull { item.matchesQueuedSong(it) }
+                    item.toQueuedSong(existing)
                 }
-                if (enriched != songs) repo.save(state, enriched)
+                if (enriched.isEmpty()) return@launch
+                val savedIndex = liveIndex.coerceIn(0, enriched.size - 1)
+                val savedState = state.copy(index = savedIndex, positionMs = livePositionMs)
+                if (savedState != state || enriched != songs) repo.save(savedState, enriched)
             } catch (e: Exception) {
                 Log.e(tag, "Failed to persist queue metadata", e)
             }
         }
+    }
+
+    /** Snapshots a player timeline [MediaItem] as a [QueuedSong], preserving [existing] fields. */
+    private fun MediaItem.toQueuedSong(existing: QueuedSong?): QueuedSong {
+        val isLocal = localConfiguration?.uri?.scheme?.let { it == "file" || it == "content" } == true
+        val localUri = if (isLocal) localConfiguration?.uri?.toString() else null
+        val base = existing ?: QueuedSong(
+            id = mediaId,
+            title = "",
+            artist = "",
+            durationMs = 0,
+            localUri = localUri,
+            needsResolution = localUri == null,
+            source = if (localUri == null) "youtube" else "local"
+        )
+        return base.copy(
+            id = mediaId,
+            title = songTitleOr(base.title),
+            artist = songArtistOr(base.artist),
+            durationMs = if (base.durationMs > 0) {
+                base.durationMs
+            } else {
+                (mediaMetadata.durationMs ?: 0L).toInt().coerceAtLeast(0)
+            },
+            // Local tracks must keep their local path, and app:// tracks must not
+            // acquire one: these flags decide how [loadQueue] rebuilds the item.
+            localUri = localUri ?: base.localUri,
+            needsResolution = localUri == null,
+            thumbnailUrl = base.thumbnailUrl?.takeIf { it.isNotBlank() }
+                ?: mediaMetadata.artworkUri?.toString()?.takeIf { it.isNotBlank() }
+        )
     }
 
     /** True when [this] item is the player's copy of [song]. */
@@ -386,7 +434,20 @@ class CadencePlayerService : MediaLibraryService() {
         val resolverCallback = ResolvingDataSource.Resolver { dataSpec: DataSpec ->
             val uri = dataSpec.uri
             if (uri != null && uri.scheme == "app") {
-                val videoId = uri.host ?: return@Resolver dataSpec
+                // `app://` with an empty (or missing) host carries no video id, so
+                // resolving "" would only surface later as an opaque source error.
+                // Fail fast with a clear message and let handlePlayerError() own the
+                // recovery instead.
+                val videoId = uri.host
+                if (videoId.isNullOrBlank()) {
+                    Log.w(tag, "No video id in $uri — failing the item")
+                    throw androidx.media3.datasource.HttpDataSource.HttpDataSourceException(
+                        "No video id in $uri",
+                        dataSpec,
+                        androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                        0
+                    )
+                }
                 val result = runBlocking { streamResolver.resolve(videoId) }
                 when (result) {
                     is ResilientStreamResolver.ResolverResult.Success -> {
@@ -446,10 +507,28 @@ class CadencePlayerService : MediaLibraryService() {
      */
     private fun loadQueue(exoPlayer: ExoPlayer, queueRepository: QueueRepository) {
         val loaded = queueRepository.load()
-        val songs = loaded?.second.orEmpty()
-        if (songs.isEmpty()) {
+        val persisted = loaded?.second.orEmpty()
+        if (persisted.isEmpty()) {
             Log.i(tag, "Queue empty; nothing loaded into the player")
             return
+        }
+        // A song with no id becomes an `app://` URI with an empty host, which no data
+        // source can resolve — it is unplayable, so filter it out before building the
+        // player's playlist instead of failing on it later.
+        val songs = persisted.filter { it.id.isNotBlank() }
+        if (songs.isEmpty()) {
+            Log.i(
+                tag,
+                "Queue has no playable tracks (all ${persisted.size} lack an id); " +
+                    "nothing loaded into the player"
+            )
+            return
+        }
+        if (songs.size != persisted.size) {
+            Log.d(
+                tag,
+                "Skipped ${persisted.size - songs.size} queue track(s) with no id — unplayable"
+            )
         }
         val state = loaded?.first
         val items = songs.map { song ->
