@@ -181,13 +181,6 @@ fun LibraryScreen(
         }
     }
 
-    // Precompute downloaded IDs off the main thread to avoid per-row File.exists() in composition
-    val downloadedIds by produceState<Set<String>>(emptySet(), refreshSignal) {
-        value = withContext(Dispatchers.IO) {
-            runCatching { downloadRepository.load().map { it.id }.toSet() }.getOrDefault(emptySet())
-        }
-    }
-
     // Same idea for covers: the queue carries no artwork of its own, so snapshot
     // the persisted id -> url map once per refresh instead of reading the file per row.
     val thumbnailUrls by produceState<Map<String, String>>(emptyMap(), refreshSignal) {
@@ -335,7 +328,6 @@ fun LibraryScreen(
                 item(key = "now_${nowPlaying[0].id}") {
                     QueuedSongCard(
                         song = nowPlaying[0],
-                        downloadedIds = downloadedIds,
                         thumbnailUrls = thumbnailUrls,
                         isCurrent = true,
                         dimmed = false,
@@ -358,7 +350,6 @@ fun LibraryScreen(
                 items(nextUp, key = { "next_${it.id}" }) { song ->
                     QueuedSongCard(
                         song = song,
-                        downloadedIds = downloadedIds,
                         thumbnailUrls = thumbnailUrls,
                         isCurrent = false,
                         dimmed = false,
@@ -387,7 +378,6 @@ fun LibraryScreen(
                     items(played, key = { "played_${it.id}" }) { song ->
                         QueuedSongCard(
                             song = song,
-                            downloadedIds = downloadedIds,
                             thumbnailUrls = thumbnailUrls,
                             isCurrent = false,
                             dimmed = true,
@@ -633,13 +623,12 @@ private fun playQueuedSong(
 }
 
 /**
- * Queued song card with an "Offline" badge from [downloadedIds], the now-playing highlight
- * and row actions: play, add to playlist, remove and reorder.
+ * Queued song card with an "Offline" badge (the track has a local file), the
+ * now-playing highlight and row actions: play, add to playlist, remove and reorder.
  */
 @Composable
 private fun QueuedSongCard(
     song: QueuedSong,
-    downloadedIds: Set<String>,
     thumbnailUrls: Map<String, String> = emptyMap(),
     isCurrent: Boolean,
     dimmed: Boolean,
@@ -651,8 +640,10 @@ private fun QueuedSongCard(
     onMoveUp: () -> Unit = {},
     onMoveDown: () -> Unit = {}
 ) {
-    val downloaded = song.id in downloadedIds
-    val offline = song.needsResolution
+    // Offline = a local file is on disk, so the row plays without internet.
+    // NOTE: `needsResolution` is the opposite flag (no local file, the player must
+    // resolve it), so it must never gate this badge.
+    val offline = !song.localUri.isNullOrBlank()
     val containerColor = when {
         isCurrent -> MaterialTheme.colorScheme.primaryContainer
         else -> MaterialTheme.colorScheme.surface
@@ -730,9 +721,7 @@ private fun QueuedSongCard(
                             )
                         }
                     }
-                    if (downloaded) {
-                        OfflineBadge()
-                    } else if (offline) {
+                    if (offline) {
                         OfflineBadge()
                     }
                 }
