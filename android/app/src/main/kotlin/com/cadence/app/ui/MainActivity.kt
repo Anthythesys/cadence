@@ -294,16 +294,24 @@ private fun CadenceScaffold(
             if (controller.connected && controller.currentTitle != null && !compactSearch) {
                 MiniPlayerRow(controller = controller, onOpenPlayer = { showPlayer = true })
             }
-            when (selectedTab) {
-                0 -> HomeScreen(app = app, controller = controller, refreshSignal = refreshSignal, onRefresh = { refreshSignal++ })
-                1 -> LibraryScreen(app = app, controller = controller)
-                2 -> SearchScreen(app = app, controller = controller)
-                else -> PlaylistsScreen(app = app, controller = controller)
+            // Tab content fills the area; the update banner overlays its bottom so
+            // it never steals layout space (a sibling after a fillMaxSize screen
+            // would be laid out off-screen).
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (selectedTab) {
+                    0 -> HomeScreen(app = app, controller = controller, refreshSignal = refreshSignal, onRefresh = { refreshSignal++ })
+                    1 -> LibraryScreen(app = app, controller = controller)
+                    2 -> SearchScreen(app = app, controller = controller)
+                    else -> PlaylistsScreen(app = app, controller = controller)
+                }
+                // In-app update banner (GitHub releases); renders itself only when a
+                // newer release is available. The silent 6h-throttled check runs from
+                // CadenceApp.onCreate.
+                UpdateBanner(
+                    app = app,
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp)
+                )
             }
-            // In-app update banner (GitHub releases); renders itself only when a
-            // newer release is available. The silent 6h-throttled check runs from
-            // CadenceApp.onCreate.
-            UpdateBanner(app = app, modifier = Modifier.fillMaxWidth().padding(8.dp))
         }
     }
 
