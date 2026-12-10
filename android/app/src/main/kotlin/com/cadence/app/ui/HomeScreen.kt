@@ -447,44 +447,36 @@ fun HomeScreen(
         { entries: List<ListeningHistory.Entry> ->
             if (entries.isEmpty()) return@remember
             playScope.launch(Dispatchers.IO) {
-                // Persist the played list to the queue repo first (blocking IO),
-                // so the Queue tab shows it immediately. Spotify entries were
-                // already resolved to a playable video id above, so they need no
-                // further resolution; YouTube ids must be resolved by the player.
-                val queuedSongs = entries.map { entry ->
-                    val trackId = entry.trackId
-                    val spotify = trackId.startsWith("spotify:")
+                // Filter unplayable rows once and resolve Spotify entries to
+                // YouTube video ids up front, so ONE list feeds both the queue
+                // repo and the player (same order, same count).
+                val resolved = entries.filter { it.trackId.isNotBlank() }.mapNotNull { entry ->
+                    if (entry.trackId.startsWith("spotify:")) {
+                        val videoId = app.spotifyResolver.resolveVideoId(entry.title ?: "", entry.artist ?: "")
+                        videoId?.let { entry.copy(trackId = it) }
+                    } else entry
+                }
+                if (resolved.isEmpty()) return@launch
+                val queuedSongs = resolved.map { entry ->
                     QueuedSong(
-                        id = trackId,
+                        id = entry.trackId,
                         title = entry.title ?: "Unknown",
                         artist = entry.artist ?: "Unknown Artist",
                         durationMs = 0,
                         localUri = null,
-                        needsResolution = !spotify,
-                        source = if (spotify) "spotify" else "youtube"
+                        needsResolution = true,
+                        source = "youtube"
                     )
                 }
                 app.queueRepository.replaceAll(queuedSongs, 0, 0L)
 
-                val mediaItems = entries.map { entry ->
+                val mediaItems = resolved.map { entry ->
                     val meta = MediaMetadata.Builder()
                         .setTitle(entry.title ?: "Unknown")
                         .setArtist(entry.artist ?: "Unknown Artist")
 
-                    // Resolve Spotify tracks via spotifyResolver
-                    val uri = if (entry.trackId.startsWith("spotify:")) {
-                        // Extract Spotify track ID from "spotify:track:<id>" or use as-is
-                        val spotifyId = entry.trackId.substringAfterLast(":")
-                        val videoId = app.spotifyResolver.resolveVideoId(entry.title ?: "", entry.artist ?: "")
-
-                        videoId?.let { "app://$it" } ?: "app://${entry.trackId}"
-                    } else {
-                        // YouTube track - keep existing behavior
-                        "app://${entry.trackId}"
-                    }
-
                     MediaItem.Builder()
-                        .setUri(android.net.Uri.parse(uri))
+                        .setUri(android.net.Uri.parse("app://${entry.trackId}"))
                         // The service records history from the mediaId: without it,
                         // plays land as history rows with trackId "" (which break
                         // the smart mixes and Recently Played keys).
@@ -509,19 +501,25 @@ fun HomeScreen(
         { songs: List<PlaylistSong> ->
             if (songs.isEmpty()) return@remember
             playScope.launch(Dispatchers.IO) {
-                // Persist the played list to the queue repo first (blocking IO),
-                // so the Queue tab shows it immediately. PlaylistSong already
-                // carries its own source/resolution flags — keep them as-is.
+                // Filter unplayable rows once and resolve Spotify songs to
+                // YouTube video ids up front, so ONE list feeds both the queue
+                // repo and the player (same order, same count).
+                val playable = songs.filter { it.id.isNotBlank() }.mapNotNull { song ->
+                    if (song.source == "spotify") {
+                        val videoId = app.spotifyResolver.resolveVideoId(song.title, song.artist)
+                        videoId?.let { song.copy(id = it, source = "youtube") }
+                    } else song
+                }
+                if (playable.isEmpty()) return@launch
                 app.queueRepository.replaceAll(
-                    songs.map { song ->
+                    playable.map { song ->
                         QueuedSong(
                             id = song.id,
                             title = song.title,
                             artist = song.artist,
                             durationMs = song.durationMs,
                             localUri = song.localUri,
-                            // PlaylistSong has no needsResolution field; an online track
-                            // (no local file) is exactly the one that needs resolving.
+                            // An online track (no local file) is exactly the one that needs resolving.
                             needsResolution = song.localUri == null,
                             source = song.source
                         )
@@ -530,19 +528,11 @@ fun HomeScreen(
                     0L
                 )
 
-                val mediaItems = songs.map { song ->
+                val mediaItems = playable.map { song ->
                     val uri: android.net.Uri = if (song.localUri != null) {
                         android.net.Uri.fromFile(File(song.localUri!!))
                     } else {
-                        // Handle Spotify tracks - resolve via spotifyResolver
-                        val uriString = if (song.source == "spotify") {
-                            val videoId = app.spotifyResolver.resolveVideoId(song.title, song.artist)
-                            videoId?.let { "app://$it" } ?: "app://${song.id}"
-                        } else {
-                            // YouTube track - keep existing behavior
-                            "app://${song.id}"
-                        }
-                        android.net.Uri.parse(uriString)
+                        android.net.Uri.parse("app://${song.id}")
                     }
 
                     val meta = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
