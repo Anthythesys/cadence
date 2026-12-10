@@ -59,9 +59,6 @@ class ListeningHistory(
         return result.toIntArray()
     }
 
-    /** Hook called when a skip penalty should be applied (no-op by default). */
-    open fun applySkipPenalty() { /* override for settings integration */ }
-
     /**
      * The last [n] unique entries in recency order (newest first), including the
      * raw string [ListeningHistory.Entry.trackId] so online (non-numeric) YouTube

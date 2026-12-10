@@ -5,11 +5,6 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.OnnxTensor
 import android.content.Context
 import java.io.File
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-
-@Serializable private data class ManifestConfig(val n_tracks: Int = 64, val max_len: Int = 12)
-@Serializable private data class Manifest(val config: ManifestConfig = ManifestConfig())
 
 /**
  * On-device inference with ONNX Runtime Mobile for song ranking.
@@ -46,16 +41,16 @@ class RankerRunner private constructor(
                 }
             }
             val session = ortEnv.createSession(tempFile.absolutePath)
-            // Load manifest.json from assets to get n_tracks and max_len
-            var manifestNTracks = 64
-            var manifestMaxLen = 12
+            // Load manifest.json from assets to get n_tracks and max_len.
+            // The asset is ~380 KB (model arrays), but only these two config scalars
+            // matter, so the raw text is scanned instead of decoding the whole JSON.
+            var manifestNTracks = DEFAULT_N_TRACKS
+            var manifestMaxLen = DEFAULT_MAX_LEN
             try {
                 context.assets.open("manifest.json").use { manifestStream ->
                     val manifestText = manifestStream.bufferedReader().use { it.readText() }
-                    val json = Json { ignoreUnknownKeys = true }
-                    val manifest = json.decodeFromString<Manifest>(manifestText)
-                    manifestNTracks = manifest.config.n_tracks
-                    manifestMaxLen = manifest.config.max_len
+                    manifestNTracks = scanManifestInt(manifestText, "n_tracks", DEFAULT_N_TRACKS)
+                    manifestMaxLen = scanManifestInt(manifestText, "max_len", DEFAULT_MAX_LEN)
                 }
             } catch (e: Exception) {
                 // Use defaults if manifest missing or malformed
@@ -63,6 +58,23 @@ class RankerRunner private constructor(
             return RankerRunner(ortEnv, session, nTracks = manifestNTracks, maxLen = manifestMaxLen)
         }
 
+        /** Fallbacks used when manifest.json is missing, unreadable, or lacks a usable value. */
+        private const val DEFAULT_N_TRACKS = 64
+        private const val DEFAULT_MAX_LEN = 12
+
+        /**
+         * Read a scalar integer `"key": value` pair from raw manifest text. Returns
+         * [default] if the key is absent or the value is not an integer, mirroring
+         * the missing/malformed-manifest failure mode of full JSON decoding.
+         */
+        private fun scanManifestInt(text: String, key: String, default: Int): Int {
+            val match = Regex("\"$key\"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)").find(text)
+            val raw = match?.groupValues?.get(1) ?: return default
+            val value = raw.toDoubleOrNull() ?: return default
+            // Reject fractional forms (e.g. 12.0), which strict Int decoding would reject too.
+            if (value != Math.floor(value) || value.isNaN() || value.isInfinite()) return default
+            return value.toInt()
+        }
     }
 
     /**
@@ -117,6 +129,4 @@ class RankerRunner private constructor(
         val playedSet = trackIds.toSet()
         return scoredPairs.filter { (id, _) -> id !in playedSet }.take(k).map { (id, _) -> id }
     }
-
-    fun topKEmpty(k: Int): List<Int> = emptyList()
 }

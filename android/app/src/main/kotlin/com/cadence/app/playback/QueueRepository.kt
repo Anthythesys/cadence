@@ -112,6 +112,10 @@ class QueueRepository(
     /** Alias for clearQueue() for backwards compatibility with existing callers. */
     fun clear() = clearQueue()
 
+    /**
+     * True when a persisted queue.json exists on disk. There are no production callers:
+     * it exercises the repository's own persistence contract in QueueRepositoryTest.
+     */
     fun hasSavedState(): Boolean = File(dir, "queue.json").exists()
 
     /** Coerce [idx] into valid range for [maxSize], returning 0 if maxSize is 0. */
