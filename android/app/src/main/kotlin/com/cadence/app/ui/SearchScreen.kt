@@ -198,14 +198,35 @@ fun SearchScreen(
     fun playHit(hit: SearchHit) {
         keyboardController?.hide()
         scope.launch {
+            // Persist the played list to the queue repo first (blocking IO), so the
+            // queue tab matches what plays. Appending instead would re-save the OLD
+            // queue state plus the song — stale items, index never moves.
             withContext(Dispatchers.IO) {
-                runCatching { appendHitToQueue(app, hit) }
+                runCatching {
+                    app.queueRepository.replaceAll(
+                        listOf(
+                            QueuedSong(
+                                id = hit.id,
+                                title = hit.title,
+                                artist = hit.artist,
+                                durationMs = 0,
+                                localUri = null,
+                                needsResolution = true,
+                                source = "youtube"
+                            )
+                        ),
+                        0,
+                        0L
+                    )
+                }
             }
-            val controller = controller // PlaybackController reference
             if (controller.connected) {
-                controller.controller?.setMediaItems(listOf(mediaItemFor(hit)))
-                controller.controller?.prepare()
-                controller.controller?.play()
+                // Controller calls MUST happen on the main thread.
+                withContext(Dispatchers.Main) {
+                    controller.controller?.setMediaItems(listOf(mediaItemFor(hit)))
+                    controller.controller?.prepare()
+                    controller.controller?.play()
+                }
                 notice = "Now playing \"${hit.title}\""
             } else {
                 notice = "Player not connected — added to queue only"
@@ -218,13 +239,31 @@ fun SearchScreen(
         if (allHits.isEmpty()) return
         keyboardController?.hide()
         scope.launch {
+            // Persist the full played list to the queue repo first (blocking IO) so
+            // the queue tab shows exactly this play-all queue.
             withContext(Dispatchers.IO) {
-                runCatching { allHits.forEach { appendHitToQueue(app, it) } }
+                runCatching {
+                    val queuedSongs = allHits.map { hit ->
+                        QueuedSong(
+                            id = hit.id,
+                            title = hit.title,
+                            artist = hit.artist,
+                            durationMs = 0,
+                            localUri = null,
+                            needsResolution = true,
+                            source = "youtube"
+                        )
+                    }
+                    app.queueRepository.replaceAll(queuedSongs, 0, 0L)
+                }
             }
             if (controller.connected) {
-                controller.controller?.setMediaItems(allHits.map { mediaItemFor(it) })
-                controller.controller?.prepare()
-                controller.controller?.play()
+                // Controller calls MUST happen on the main thread.
+                withContext(Dispatchers.Main) {
+                    controller.controller?.setMediaItems(allHits.map { mediaItemFor(it) })
+                    controller.controller?.prepare()
+                    controller.controller?.play()
+                }
                 notice = "Now playing \"${allHits.first().title}\""
             } else {
                 notice = "Player not connected — added to queue only"
