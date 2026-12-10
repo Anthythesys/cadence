@@ -75,13 +75,13 @@ import com.cadence.app.data.DownloadRepository
 import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.data.PlaylistSong
+import com.cadence.app.playback.buildMediaItem
 import com.cadence.app.playback.QueuedSong
 import com.cadence.app.playback.PlaybackController
 import com.cadence.app.playback.QueueRepository
 import com.cadence.app.playback.QueueState
 import com.cadence.app.source.LocalMusicSource
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -569,22 +569,16 @@ private fun mediaItemFor(song: QueuedSong): MediaItem? {
         Log.w("library", "Skipped a track with no id: “${song.title}”")
         return null
     }
-    val uri = if (!song.localUri.isNullOrBlank()) {
-        android.net.Uri.fromFile(java.io.File(song.localUri!!))
-    } else {
-        android.net.Uri.parse("app://${song.id}")
-    }
-    val meta = MediaMetadata.Builder()
-        .setTitle(song.title)
-        .setArtist(song.artist)
+    val localFile = song.localUri?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
     // Artwork rides along with the item so the player (and the persistence in
     // CadencePlayerService) keeps the queue's thumbnails across restarts.
-    song.thumbnailUrl?.let { url -> meta.setArtworkUri(android.net.Uri.parse(url)) }
-    return MediaItem.Builder()
-        .setUri(uri)
-        .setMediaId(song.id)
-        .setMediaMetadata(meta.build())
-        .build()
+    return buildMediaItem(
+        id = song.id,
+        title = song.title,
+        artist = song.artist,
+        thumbnailUrl = song.thumbnailUrl,
+        localFile = localFile
+    )
 }
 
 /**
@@ -704,7 +698,7 @@ private fun QueuedSongCard(
                 )
                 Spacer(Modifier.size(2.dp))
                 Text(
-                    text = song.durationMs.formatDuration(),
+                    text = mmSs(song.durationMs.toLong()),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -908,8 +902,3 @@ private fun scanLocalMusic(context: Context, repo: QueueRepository): Pair<List<Q
     }
 }
 
-/** Extension to format duration from milliseconds. */
-private fun Int.formatDuration(): String {
-    val totalSeconds = this / 1000
-    return String.format("%d:%02d", totalSeconds / 60, totalSeconds % 60)
-}

@@ -490,10 +490,8 @@ private fun PlayerContent(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (timerRemaining > 0L) {
-            val mins = timerRemaining / 60000
-            val secs = (timerRemaining % 60000) / 1000
             Text(
-                text = "Sleep in %d:%02d".format(mins, secs),
+                text = "Sleep in ${mmSs(timerRemaining)}",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -571,7 +569,7 @@ private fun PlayerOverflowMenu(
                 text = {
                     Text(
                         if (armed) {
-                            "Turn off sleep timer (${formatSleepRemaining(timerRemainingMs)} left)"
+                            "Turn off sleep timer (${mmSs(timerRemainingMs)} left)"
                         } else {
                             "Turn off sleep timer"
                         }
@@ -665,12 +663,7 @@ private fun SleepTimerDialog(
     )
 }
 
-/** m:ss countdown text shared by the sleep-timer row and the overflow menu. */
-private fun formatSleepRemaining(remainingMs: Long): String {
-    val mins = remainingMs / 60000
-    val secs = (remainingMs % 60000) / 1000
-    return "%d:%02d".format(mins, secs)
-}
+
 
 @Composable
 private fun LyricsDisplayCard(

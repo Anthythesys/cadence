@@ -75,12 +75,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import com.cadence.app.CadenceApp
 import com.cadence.app.data.DownloadRepository
 import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.data.PlaylistSong
+import com.cadence.app.playback.buildMediaItem
 import com.cadence.app.playback.PlaybackController
 import com.cadence.app.playback.QueuedSong
 import com.cadence.app.recommend.ListeningHistory
@@ -345,7 +345,7 @@ fun PlaylistsScreen(
             MixSongsScreen(
                 mixId = openMix,
                 mixName = mixNameFor(openMix),
-                entries = smartMixEntries(openMix, mixHistory, likedEntries),
+                entries = entriesForMix(openMix, mixHistory, likedEntries),
                 controller = controller,
                 notice = noticeMessage,
                 onBack = { openMixId = null },
@@ -453,7 +453,7 @@ fun PlaylistsScreen(
                                     contentPadding = PaddingValues(bottom = 4.dp)
                                 ) {
                                     items(SMART_MIXES, key = { mix -> "mix_${mix.first}" }) { (mixId, mixName) ->
-                                        val entries = smartMixEntries(mixId, mixHistory, likedEntries)
+                                        val entries = entriesForMix(mixId, mixHistory, likedEntries)
                                         if (entries.isNotEmpty()) {
                                             SmartMixChip(
                                                 name = mixName,
@@ -917,22 +917,14 @@ private fun PlaylistSongsScreen(
                     IconButton(
                         onClick = {
                             val mediaItems = songs.map { song ->
-                                val uri = if (song.localUri != null) {
-                                    android.net.Uri.fromFile(java.io.File(song.localUri!!))
-                                } else {
-                                    android.net.Uri.parse("app://${song.id}")
-                                }
-                                val metadataBuilder = MediaMetadata.Builder()
-                                    .setTitle(song.title)
-                                    .setArtist(song.artist)
-                                song.thumbnailUrl?.let { url ->
-                                    metadataBuilder.setArtworkUri(Uri.parse(url))
-                                }
-                                MediaItem.Builder()
-                                    .setUri(uri)
-                                    .setMediaId(song.id)
-                                    .setMediaMetadata(metadataBuilder.build())
-                                    .build()
+                                val localFile = song.localUri?.let { java.io.File(it) }
+                                buildMediaItem(
+                                    id = song.id,
+                                    title = song.title,
+                                    artist = song.artist,
+                                    thumbnailUrl = song.thumbnailUrl,
+                                    localFile = localFile
+                                )
                             }
                             if (mediaItems.isNotEmpty()) {
                                 val mediaController = controller?.controller
@@ -1004,7 +996,7 @@ private fun PlaylistSongCard(
                 Spacer(Modifier.height(2.dp))
                 Text(song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 Spacer(Modifier.height(2.dp))
-                Text(song.durationMs.formatDuration(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(mmSs(song.durationMs.toLong()), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.size(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1120,12 +1112,6 @@ private fun ConfirmDeleteDialog(
     )
 }
 
-/** Extension to format duration from milliseconds. */
-private fun Int.formatDuration(): String {
-    val totalSeconds = this / 1000
-    return String.format("%d:%02d", totalSeconds / 60, totalSeconds % 60)
-}
-
 /** The four smart mixes offered on the Playlists tab, in display order. */
 private val SMART_MIXES: List<Pair<String, String>> = listOf(
     "discover_weekly" to "Discover Weekly",
@@ -1135,43 +1121,16 @@ private val SMART_MIXES: List<Pair<String, String>> = listOf(
 )
 
 /**
- * The history-entry subsets behind the smart mixes — the same slices the Home tab
- * uses: the most recent 10, the most recent 5 and entries 6-10.
- *
- * "liked" is the exception: it is NOT a history slice. Every completedMs on this
- * device's history is 0, so the old `completedMs > 0` heuristic (with its
- * "fallback to all history") reported unliked tracks as Liked. The mix is now the
- * real LikedSongsRepository contents, already mapped to entries (blank ids
- * dropped) by the caller; [likedEntries] is that list.
- */
-private fun smartMixEntries(
-    mixId: String,
-    entries: List<ListeningHistory.Entry>,
-    likedEntries: List<ListeningHistory.Entry> = emptyList()
-): List<ListeningHistory.Entry> =
-    when (mixId) {
-        "discover_weekly" -> entries.take(10)
-        "daily_mix_1" -> entries.take(5)
-        "daily_mix_2" -> entries.drop(5).take(5)
-        "liked" -> likedEntries.filter { it.trackId.isNotBlank() }
-        else -> emptyList()
-    }
-
-/**
  * Build the media item for a history entry: `app://<trackId>` for online tracks
  * (entries never carry a local file), with title/artist/artwork metadata.
  */
-private fun mediaItemForEntry(entry: ListeningHistory.Entry): MediaItem {
-    val metadataBuilder = MediaMetadata.Builder()
-        .setTitle(entry.title ?: "Unknown")
-        .setArtist(entry.artist ?: "Unknown Artist")
-    entry.thumbnailUrl?.let { url -> metadataBuilder.setArtworkUri(Uri.parse(url)) }
-    return MediaItem.Builder()
-        .setUri(android.net.Uri.parse("app://${entry.trackId}"))
-        .setMediaId(entry.trackId)
-        .setMediaMetadata(metadataBuilder.build())
-        .build()
-}
+private fun mediaItemForEntry(entry: ListeningHistory.Entry): MediaItem =
+    buildMediaItem(
+        id = entry.trackId,
+        title = entry.title ?: "Unknown",
+        artist = entry.artist ?: "Unknown Artist",
+        thumbnailUrl = entry.thumbnailUrl
+    )
 
 /** Compact smart-mix tile for the Playlists tab's horizontal row. */
 @Composable
@@ -1686,22 +1645,22 @@ private fun playSongs(
     }
 }
 
-/** Media item for a synthetic playlist row, with artwork metadata. */
+/**
+ * Media item for a synthetic playlist row, with artwork metadata. A local row plays
+ * straight from its downloaded file when that file is on disk; anything else (an
+ * offline song whose download vanished, or an online row) uses `app://<id>`.
+ */
 private fun mediaItemForSong(song: SyntheticSong, app: CadenceApp): MediaItem {
-    val uri = if (song.isLocal) {
-        app.downloadRepository.localPath(song.id)
-            ?.let { path -> android.net.Uri.fromFile(java.io.File(path)) }
-            ?: android.net.Uri.parse("app://${song.id}")
+    val localFile = if (song.isLocal) {
+        app.downloadRepository.localPath(song.id)?.let { java.io.File(it) }
     } else {
-        android.net.Uri.parse("app://${song.id}")
+        null
     }
-    val metadataBuilder = MediaMetadata.Builder()
-        .setTitle(song.title)
-        .setArtist(song.artist)
-    song.thumbnailUrl?.let { url -> metadataBuilder.setArtworkUri(Uri.parse(url)) }
-    return MediaItem.Builder()
-        .setUri(uri)
-        .setMediaId(song.id)
-        .setMediaMetadata(metadataBuilder.build())
-        .build()
+    return buildMediaItem(
+        id = song.id,
+        title = song.title,
+        artist = song.artist,
+        thumbnailUrl = song.thumbnailUrl,
+        localFile = localFile
+    )
 }

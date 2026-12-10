@@ -51,14 +51,13 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import android.net.Uri
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import com.cadence.app.CadenceApp
 import com.cadence.app.data.Artwork
 import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.data.PlaylistSong
+import com.cadence.app.playback.buildMediaItem
 import com.cadence.app.playback.PlaybackController
 import com.cadence.app.playback.QueueRepository
 import com.cadence.app.playback.QueuedSong
@@ -162,17 +161,13 @@ fun SearchScreen(
     }
 
     /** Build a playable MediaItem from a hit (shared by every play path). */
-    fun mediaItemFor(hit: SearchHit): MediaItem {
-        val metadataBuilder = MediaMetadata.Builder()
-            .setTitle(hit.title)
-            .setArtist(hit.artist)
-        hit.thumbnailUrl?.let { url -> metadataBuilder.setArtworkUri(Uri.parse(url)) }
-        return MediaItem.Builder()
-            .setUri(android.net.Uri.parse("app://${hit.id}"))
-            .setMediaId(hit.id)
-            .setMediaMetadata(metadataBuilder.build())
-            .build()
-    }
+    fun mediaItemFor(hit: SearchHit): MediaItem =
+        buildMediaItem(
+            id = hit.id,
+            title = hit.title,
+            artist = hit.artist,
+            thumbnailUrl = hit.thumbnailUrl
+        )
 
     fun addToQueue(hit: SearchHit) {
         keyboardController?.hide()
@@ -680,7 +675,7 @@ private fun SearchHitCard(
                     contentAlignment = Alignment.Center) {
                     // Search hits carry their own url; a YouTube id is enough to
                     // derive one when it is somehow missing.
-                    (hit.thumbnailUrl?.takeIf { it.isNotBlank() } ?: Artwork.forVideo(hit.id))?.let { url ->
+                    Artwork.resolve(hit.id, hit.thumbnailUrl) { null }?.let { url ->
                         AsyncImage(
                             model = url,
                             contentDescription = null,

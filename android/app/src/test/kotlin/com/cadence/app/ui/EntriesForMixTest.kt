@@ -53,35 +53,32 @@ class EntriesForMixTest {
     }
 
     @Test
-    fun `liked returns only completed entries when available`() {
-        // sampleEntries has completed entries at indices 2, 4, 6, 8, 10 (track3, 5, 7, 9, 11)
-        val result = entriesForMix("liked", sampleEntries)
-
-        assertEquals(5, result.size)
-        assertEquals("track3", result[0].trackId)
-        assertEquals("track5", result[1].trackId)
-        assertEquals("track7", result[2].trackId)
-        assertEquals("track9", result[3].trackId)
-        assertEquals("track11", result[4].trackId)
-    }
-
-    @Test
-    fun `liked returns all entries when none completed`() {
-        val noCompleted = listOf(
-            ListeningHistory.Entry("track1", 0, 100, "Title 1", "Artist 1"),
-            ListeningHistory.Entry("track2", 0, 200, "Title 2", "Artist 2"),
+    fun `liked returns the liked entries`() {
+        val liked = listOf(
+            ListeningHistory.Entry("liked1", 0, 10, "Liked 1", "Artist 1", "spotify:track:liked1"),
+            ListeningHistory.Entry("liked2", 0, 20, "Liked 2", "Artist 2", "spotify:track:liked2")
         )
 
-        val result = entriesForMix("liked", noCompleted)
+        val result = entriesForMix("liked", sampleEntries, liked = liked)
 
+        assertEquals(liked, result)
         assertEquals(2, result.size)
-        assertEquals("track1", result[0].trackId)
-        assertEquals("track2", result[1].trackId)
+        assertEquals("liked1", result[0].trackId)
+        assertEquals("liked2", result[1].trackId)
     }
 
     @Test
-    fun `recommended returns all entries`() {
-        val result = entriesForMix("recommended", sampleEntries)
+    fun `liked is not a history slice`() {
+        // The "liked" mix is the real liked list, never a history subset: without
+        // one it is empty, whatever the history holds (its completedMs values are
+        // all 0, which the old heuristic used to fall back from on).
+        assertTrue(entriesForMix("liked", sampleEntries).isEmpty())
+        assertTrue(entriesForMix("liked", sampleEntries.take(5)).isEmpty())
+    }
+
+    @Test
+    fun `recommended returns the recommended entries`() {
+        val result = entriesForMix("recommended", sampleEntries, recommended = sampleEntries)
 
         assertEquals(sampleEntries.size, result.size)
         assertEquals("track1", result[0].trackId)

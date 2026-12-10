@@ -769,23 +769,6 @@ fun HomeScreen(
     }
 }
 
-// ── Smart-mix helper ─────────────────────────────────────────────────
-
-/** Return the history-entry subset for [mixId]. */
-internal fun entriesForMix(mixId: String, entries: List<ListeningHistory.Entry>):
-        List<ListeningHistory.Entry> =
-    when (mixId) {
-        "discover_weekly" -> entries.take(10)
-        "daily_mix_1"     -> entries.take(5)
-        "daily_mix_2"     -> entries.drop(5).take(5)
-        "liked"           -> {
-            val completed = entries.filter { it.completedMs > 0 }
-            if (completed.isNotEmpty()) completed else entries
-        }
-        "recommended"     -> entries  // Return all recommended entries
-        else              -> emptyList()
-    }
-
 // ── Preserved composables ────────────────────────────────────────────
 
 @Composable
@@ -810,7 +793,10 @@ private fun SmartMixTile(
     colors: List<Color>,
     history: List<ListeningHistory.Entry>, onClick: () -> Unit
 ) {
-    val subset = entriesForMix(mixId, history)
+    // The tile's [history] is the source list for its own mix, so it is also the
+    // argument for the mixes that are not history slices: "liked" receives the real
+    // liked entries and "recommended" the recommended ones (see [entriesForMix]).
+    val subset = entriesForMix(mixId, history, liked = history, recommended = history)
     val thumbnailUrl = subset.firstOrNull()?.thumbnailUrl
     val bgColor = colors[idx % colors.size]
 
