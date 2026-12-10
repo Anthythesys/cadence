@@ -95,8 +95,10 @@ class MainActivity : ComponentActivity() {
                 onDispose { this@MainActivity.lifecycle.removeObserver(observer) }
             }
             CadenceTheme(themeMode = themeMode) {
-                // A picked secondary colour overrides the scheme's secondary roles only;
-                // null keeps whatever CadenceTheme built for the current theme mode.
+                // A picked secondary colour drives the whole accent family (primary,
+                // secondary, tertiary + their containers and on-colors) so text/icons
+                // tinted with any accent slot follow the pick; null keeps whatever
+                // CadenceTheme built for the current theme mode.
                 val themedColorScheme = withSecondaryColorOverride(
                     colorScheme = MaterialTheme.colorScheme,
                     hex = secondaryColorHex
@@ -131,22 +133,37 @@ private val HEX_COLOR = Regex("^#?[0-9a-fA-F]{6}$")
 /**
  * Overlay a user-picked secondary colour (Settings → Appearance) onto [colorScheme].
  *
- * Only the secondary roles change — [ColorScheme.secondary], [ColorScheme.secondaryContainer]
- * and [ColorScheme.onSecondary] — and they are derived with plain lightness math:
- * the container is nudged darker in a dark scheme and lighter in a light one, while
- * on-secondary is whichever of black/white reads better on the accent. A null or
- * malformed [hex] returns the scheme untouched, i.e. the theme default.
+ * The whole accent family follows the pick, so every accent slot the UI tints with
+ * recolors consistently: [ColorScheme.primary], [ColorScheme.secondary],
+ * [ColorScheme.tertiary], their containers, and the matching on-colors — each derived
+ * with plain lightness math. The containers are nudged darker in a dark scheme and
+ * lighter in a light one, while each on-color is whichever of black/white reads better
+ * against the slot it sits on. A null or malformed [hex] returns the scheme untouched,
+ * i.e. the theme default.
  */
 private fun withSecondaryColorOverride(colorScheme: ColorScheme, hex: String?): ColorScheme {
-    val secondary = parseHexColor(hex) ?: return colorScheme
+    val accent = parseHexColor(hex) ?: return colorScheme
     val dark = colorScheme.background.luminance() < 0.5f
+    val containerStep = if (dark) ACCENT_LIGHTNESS_STEP_DARK else ACCENT_LIGHTNESS_STEP_LIGHT
+    val primary = accent
+    val secondary = accent
+    val tertiary = accent
+    val primaryContainer = shiftLightness(primary, containerStep)
+    val secondaryContainer = shiftLightness(secondary, containerStep)
+    val tertiaryContainer = shiftLightness(tertiary, containerStep)
     return colorScheme.copy(
+        primary = primary,
+        primaryContainer = primaryContainer,
+        onPrimary = readableOn(primary),
+        onPrimaryContainer = readableOn(primaryContainer),
         secondary = secondary,
-        secondaryContainer = shiftLightness(
-            secondary,
-            if (dark) SECONDARY_LIGHTNESS_STEP_DARK else SECONDARY_LIGHTNESS_STEP_LIGHT
-        ),
-        onSecondary = readableOn(secondary)
+        secondaryContainer = secondaryContainer,
+        onSecondary = readableOn(secondary),
+        onSecondaryContainer = readableOn(secondaryContainer),
+        tertiary = tertiary,
+        tertiaryContainer = tertiaryContainer,
+        onTertiary = readableOn(tertiary),
+        onTertiaryContainer = readableOn(tertiaryContainer)
     )
 }
 
@@ -161,9 +178,9 @@ private fun parseHexColor(hex: String?): Color? {
 private fun readableOn(color: Color): Color =
     if (color.luminance() > 0.45f) Color.Black else Color.White
 
-/** Lightness nudges used for the secondary-container variant. */
-private const val SECONDARY_LIGHTNESS_STEP_DARK = -0.14f
-private const val SECONDARY_LIGHTNESS_STEP_LIGHT = 0.16f
+/** Lightness nudges used for the accent-container variants. */
+private const val ACCENT_LIGHTNESS_STEP_DARK = -0.14f
+private const val ACCENT_LIGHTNESS_STEP_LIGHT = 0.16f
 
 /** RGB (0..1 channels) -> HSL as [hue 0..360, saturation 0..1, lightness 0..1]. */
 private fun rgbToHsl(r: Float, g: Float, b: Float, out: FloatArray) {
