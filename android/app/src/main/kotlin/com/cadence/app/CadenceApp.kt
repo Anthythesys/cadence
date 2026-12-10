@@ -57,7 +57,11 @@ class CadenceApp : Application(), ImageLoaderFactory {
     // the Application constructor has run (see onCreate above).
     private val fileDir by lazy { filesDir }
     private val historyFile by lazy { File(fileDir, "listening_history.json") }
-    private val cache = StreamUrlCache()
+    private val cache = StreamUrlCache(
+        ttlMinutes = SettingsStore.load(
+            getSharedPreferences("com.cadence.app.prefs", android.content.Context.MODE_PRIVATE)
+        ).streamCacheTtlMinutes.toLong()
+    )
     // Lazy: applicationContext is only available AFTER Application.attachBaseContext runs,
     // which happens after the constructor. The context enables the WebView PoToken
     // provider (WEB_BOTGUARD); without it the extractor has no tokens at all.

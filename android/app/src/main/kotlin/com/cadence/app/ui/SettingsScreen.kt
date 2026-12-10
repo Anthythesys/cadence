@@ -521,41 +521,6 @@ private fun SettingsCard(content: @Composable () -> Unit) {
     }
 }
 
-/** 0..1 slider row with a live value readout. */
-@Composable
-private fun SettingSliderRow(
-    label: String,
-    value: Float,
-    onValueChange: (Float) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(16.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = String.format("%.2f", value),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = 0f..1f
-        )
-    }
-}
-
 /** Minus/plus stepper row bounded by [min] and [max]. */
 @Composable
 private fun SettingStepperRow(
