@@ -49,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,10 +91,12 @@ import kotlinx.coroutines.withContext
 /**
  * Queue tab: a live view over the persisted queue (playback/QueueRepository).
  *
- * The queue is re-read from disk on every refresh trigger (see [refreshSignal]) and again
- * whenever the screen resumes, so play / remove / move / clear / enqueue actions elsewhere in
- * the app are reflected here without a reload. Disk access happens off the main thread
- * ([Dispatchers.IO]) and only the resulting snapshots touch Compose state.
+ * The songs and playhead come from the repository's [QueueRepository.queueState] StateFlow
+ * (collected with [collectAsState]): every mutation — play / remove / move / clear /
+ * enqueue, including player Next / auto-advance — flows through the repository's write
+ * funnel and re-renders this tab while it stays composed, so the "Now playing" row can no
+ * longer freeze. [refreshSignal] and the ON_RESUME load only drive the derived snapshots
+ * (downloads index, thumbnails); disk access stays off the main thread ([Dispatchers.IO]).
  *
  * Rows are grouped by the persisted queue index:
  * - "Now playing" — the item at [QueueState.index], highlighted,
@@ -112,8 +115,14 @@ fun LibraryScreen(
     val downloadRepository: DownloadRepository = app.downloadRepository
     val playlistRepository: PlaylistRepository = app.playlistRepository
 
-    var songs by remember { mutableStateOf<List<QueuedSong>>(emptyList()) }
-    var currentIndex by remember { mutableIntStateOf(-1) }
+    // Queue data (songs + playhead) comes from the repository's observable queue: every
+    // mutation goes through the repository's write funnel, so the "Now playing" row tracks
+    // the player even while the tab stays composed. Null/empty until the first load below.
+    val queueSnapshot by app.queueRepository.queueState.collectAsState()
+    val songs = queueSnapshot?.second ?: emptyList()
+    val currentIndex = queueSnapshot?.let { (state, list) ->
+        if (list.isEmpty()) -1 else state.index.coerceIn(0, list.lastIndex)
+    } ?: -1
     var scanning by remember { mutableStateOf(false) }
     var scanMessage by remember { mutableStateOf<String?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -123,25 +132,20 @@ fun LibraryScreen(
     var removeTarget by remember { mutableStateOf<QueuedSong?>(null) }
     var playedExpanded by remember { mutableStateOf(false) }
 
-    // Bumped after every queue mutation and on each ON_RESUME: re-reads the queue from disk.
-    // The load below is also keyed on the player's current media id, so Next / Previous /
-    // auto-advance refresh the tab while it stays composed (otherwise the "Now playing" row
-    // freezes on whatever was on disk the last time the tab happened to refresh).
+    // Bumped after queue mutations (and on ON_RESUME): re-derives the downloads-index and
+    // thumbnail snapshots from disk. The queue data itself no longer re-reads on this
+    // signal — it comes from the repository's StateFlow (see queueSnapshot above).
     var refreshSignal by remember { mutableIntStateOf(0) }
 
-    /** Re-read the persisted queue (off the main thread) into Compose state. */
+    /** Re-derive the downloads/thumbnail snapshots after a queue mutation. */
     fun refresh() {
         refreshSignal++
     }
 
-    LaunchedEffect(refreshSignal, controller?.currentMediaId) {
-        val loaded = withContext(Dispatchers.IO) {
-            runCatching { app.queueRepository.load() }.getOrNull()
-        }
-        val state = loaded?.first ?: QueueState(index = -1, positionMs = 0L)
-        val list = loaded?.second ?: emptyList()
-        songs = list
-        currentIndex = if (list.isEmpty()) -1 else state.index.coerceIn(0, list.lastIndex)
+    // Initial load once while composed: reads the persisted queue off the main thread, and
+    // load() feeds the repository's queueState flow — the same source the tab renders from.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { runCatching { app.queueRepository.load() } }
     }
 
     // Keep the queue fresh whenever the screen returns to the foreground (tab switch / OAuth
@@ -153,7 +157,13 @@ fun LibraryScreen(
         } else {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
+                    // Refresh the derived snapshots, and re-read the persisted queue so
+                    // external changes (e.g. the player advanced elsewhere) reach the tab:
+                    // load() feeds the queueState flow that renders this screen.
                     refresh()
+                    scope.launch {
+                        withContext(Dispatchers.IO) { runCatching { app.queueRepository.load() } }
+                    }
                 }
             }
             activity.lifecycle.addObserver(observer)

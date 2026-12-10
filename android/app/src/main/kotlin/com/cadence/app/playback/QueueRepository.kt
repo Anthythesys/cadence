@@ -1,6 +1,9 @@
 package com.cadence.app.playback
 
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -48,6 +51,15 @@ class QueueRepository(
     val dir: java.io.File,
     private val json: kotlinx.serialization.json.Json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 ) {
+    /**
+     * In-memory mirror of the persisted queue, for Compose collection. Starts null until the
+     * first successful [load]; [save] (the single write funnel of every mutation API) and
+     * successful [load] calls emit the current pair, [clearQueue] emits null. StateFlow.value
+     * assignment is thread-safe, so IO threads feed it directly.
+     */
+    private val _queueState = MutableStateFlow<Pair<QueueState, List<QueuedSong>>?>(null)
+    val queueState: StateFlow<Pair<QueueState, List<QueuedSong>>?> = _queueState.asStateFlow()
+
     @Suppress("UNCHECKED_CAST")
     fun load(): Pair<QueueState, List<QueuedSong>>? {
         val f = File(dir, "queue.json")
@@ -58,6 +70,7 @@ class QueueRepository(
         if (jsonArr.size < 2) return null
         val state = json.decodeFromJsonElement(QueueState.serializer(), jsonArr[0])
         val songs = json.decodeFromJsonElement(ListSerializer(QueuedSong.serializer()), jsonArr[1])
+        _queueState.value = state to songs // successful read: make the queue observable
         return state to songs
     }
 
@@ -68,6 +81,7 @@ class QueueRepository(
             add(json.encodeToJsonElement(ListSerializer(QueuedSong.serializer()), songs))
         }
         f.writeText(json.encodeToString(jsonArr))
+        _queueState.value = state to songs // single write funnel: feed the observable queue
     }
 
     /** Append a song if not already present (dedup by id). */
@@ -113,6 +127,7 @@ class QueueRepository(
     /** Empty the queue and persist (deletes the file). */
     fun clearQueue() {
         File(dir, "queue.json").delete()
+        _queueState.value = null // observable queue emptied
     }
 
     /** Alias for clearQueue() for backwards compatibility with existing callers. */

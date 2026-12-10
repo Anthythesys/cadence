@@ -29,6 +29,9 @@ class QueueRepositoryTest {
         // The persisted queue lives only in the songs array — the state must not keep a
         // second copy, which is what desynced the index from the list.
         assertFalse(raw.contains("\"items\""), "queue state must not persist a duplicate items list")
+        // The observable queue starts empty and is fed by the single write funnel (save).
+        assertEquals(null, QueueRepository(tmpDir, json()).queueState.value, "flow starts null until the first save/load")
+        assertEquals(state to listOf(song), repo.queueState.value, "save must emit the new pair")
     }
 
     @Test
@@ -76,6 +79,8 @@ class QueueRepositoryTest {
         val (legacyState, legacySongs) = legacy
         assertEquals("legacy", legacySongs[0].id)
         assertEquals(0, legacyState.index)
+        // A successful load emits into the observable queue (the tab's render source).
+        assertEquals(legacy, repo.queueState.value, "load must emit the loaded pair into the flow")
     }
 
     @Test
@@ -88,6 +93,7 @@ class QueueRepositoryTest {
         assertTrue(repo.hasSavedState())
         repo.clear()
         assertFalse(repo.hasSavedState())
+        assertEquals(null, repo.queueState.value, "clear must emit null into the flow")
     }
 
     @Test
@@ -96,6 +102,7 @@ class QueueRepositoryTest {
         tmpDir.mkdirs()
         val repo = QueueRepository(tmpDir, json())
         assertEquals(null, repo.load())
+        assertEquals(null, repo.queueState.value, "empty dir: flow stays null after a failed load")
     }
 }
 
