@@ -13,6 +13,7 @@ import com.cadence.app.playback.CredentialRefresher
 import com.cadence.app.playback.QueueRepository
 import com.cadence.app.playback.ResilientStreamResolver
 import com.cadence.app.playback.StreamUrlCache
+import com.cadence.app.recommend.DiscoveryRepository
 import com.cadence.app.recommend.ListeningHistory
 import com.cadence.app.recommend.RankerRunner
 import com.cadence.app.source.SpotifyTrackResolver
@@ -87,6 +88,7 @@ class CadenceApp : Application(), ImageLoaderFactory {
         }
     }
     val youtubeSearch: YouTubeSearch by lazy { YouTubeSearch() }
+    val discoveryRepository: DiscoveryRepository by lazy { DiscoveryRepository(fileDir, youtubeSearch) }
     val playlistRepository: PlaylistRepository by lazy {
         val dir = File(fileDir, "playlists").apply { mkdirs() }
         PlaylistRepository(dir, json)
