@@ -26,10 +26,16 @@ data class QueuedSong(
     val thumbnailUrl: String? = null
 )
 
-/** Persistent queue state. */
+/**
+ * Persistent queue state: only the playhead into the persisted song list.
+ *
+ * The queue itself lives in the second element of the persisted `[state, songs]` pair, so
+ * [items] was deliberately dropped — two separately written copies of the queue is exactly
+ * what desynchronized "Now playing" from the player's index. Old files that still carry
+ * `items` keep loading: the Json config uses ignoreUnknownKeys.
+ */
 @Serializable
 data class QueueState(
-    val items: List<QueuedSong>,
     val index: Int = 0,
     val positionMs: Long = 0L
 )
@@ -100,7 +106,7 @@ class QueueRepository(
 
     /** Replace the entire queue with [items], starting at [currentIndex] with offset [positionMs]. */
     fun replaceAll(items: List<QueuedSong>, currentIndex: Int, positionMs: Long) {
-        val state = QueueState(items = items, index = coerceIndex(currentIndex, items.size), positionMs = positionMs)
+        val state = QueueState(index = coerceIndex(currentIndex, items.size), positionMs = positionMs)
         save(state, items)
     }
 

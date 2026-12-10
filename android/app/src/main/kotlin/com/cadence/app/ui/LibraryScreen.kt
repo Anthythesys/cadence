@@ -124,6 +124,9 @@ fun LibraryScreen(
     var playedExpanded by remember { mutableStateOf(false) }
 
     // Bumped after every queue mutation and on each ON_RESUME: re-reads the queue from disk.
+    // The load below is also keyed on the player's current media id, so Next / Previous /
+    // auto-advance refresh the tab while it stays composed (otherwise the "Now playing" row
+    // freezes on whatever was on disk the last time the tab happened to refresh).
     var refreshSignal by remember { mutableIntStateOf(0) }
 
     /** Re-read the persisted queue (off the main thread) into Compose state. */
@@ -131,11 +134,11 @@ fun LibraryScreen(
         refreshSignal++
     }
 
-    LaunchedEffect(refreshSignal) {
+    LaunchedEffect(refreshSignal, controller?.currentMediaId) {
         val loaded = withContext(Dispatchers.IO) {
             runCatching { app.queueRepository.load() }.getOrNull()
         }
-        val state = loaded?.first ?: QueueState(items = emptyList(), index = -1, positionMs = 0L)
+        val state = loaded?.first ?: QueueState(index = -1, positionMs = 0L)
         val list = loaded?.second ?: emptyList()
         songs = list
         currentIndex = if (list.isEmpty()) -1 else state.index.coerceIn(0, list.lastIndex)
@@ -893,7 +896,7 @@ private fun scanLocalMusic(context: Context, repo: QueueRepository): Pair<List<Q
     val existingIds = existing.map { it.id }.toHashSet()
     val newSongs = found.filter { it.id !in existingIds }
     val merged = existing + newSongs
-    val state = loaded?.first ?: QueueState(items = merged)
+    val state = loaded?.first ?: QueueState()
     repo.save(state, merged)
     return merged to if (newSongs.isEmpty()) {
         "Scanned local library — no new tracks found"

@@ -781,7 +781,7 @@ private fun SearchErrorCard(message: String) {
 private fun appendHitToQueue(app: CadenceApp, hit: SearchHit): Boolean {
     val repo: QueueRepository = app.queueRepository
     val loaded = repo.load()
-    val state = loaded?.first ?: QueueState(items = emptyList())
+    val state = loaded?.first ?: QueueState()
     val songs = loaded?.second ?: emptyList()
     val song = QueuedSong(
         id = hit.id,
