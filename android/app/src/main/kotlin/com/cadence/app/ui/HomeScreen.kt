@@ -62,6 +62,8 @@ import com.cadence.app.data.DownloadedSong
 import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistSong
 import com.cadence.app.playback.PlaybackController
+import com.cadence.app.recommend.DiscoveryRepository
+import com.cadence.app.recommend.DiscoveryTrack
 import com.cadence.app.recommend.ListeningHistory
 import com.cadence.app.recommend.MetadataRecommender
 import com.cadence.app.playback.QueuedSong
@@ -74,6 +76,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.min
+import kotlin.random.Random
 
 private const val RECOMMENDATION_COUNT = 6
 
@@ -174,6 +177,13 @@ fun HomeScreen(
     // Recommended smart mix state (Spotify-based)
     var recommendedEntries by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
     var recommendedLoading by remember { mutableStateOf(false) }
+
+    // ── Discovery state ────────────────────────────────────────────────
+    var discoverWeeklyList by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
+    var dailyMix1List by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
+    var dailyMix2List by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
+    var newReleasesList by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
+    var discoveryLoading by remember { mutableStateOf(false) }
 
     // ── Speed Dial state ───────────────────────────────────────────────
     // Local song universe: downloads + queue + history + playlists (deduped by id).
@@ -401,6 +411,124 @@ fun HomeScreen(
             awaitAll(playlistsDeferred, historyDeferred, spotifyDeferred, likedDeferred)
         }
 
+        // ── Discovery data loading ──────────────────────────────────────
+        discoveryLoading = true
+        coroutineScope {
+            // Compute topArtists, playedPool, knownIds from history + playlists
+            val playedPool = withContext(Dispatchers.Default) {
+                val historyTracks = historyEntries.map { entry ->
+                    DiscoveryTrack(
+                        id = entry.trackId,
+                        title = entry.title ?: "Unknown",
+                        artist = entry.artist ?: "Unknown Artist",
+                        thumbnailUrl = entry.thumbnailUrl,
+                        isNew = false
+                    )
+                }
+                val playlistTracks = playlists.flatMap { playlist ->
+                    playlist.songs.map { song ->
+                        DiscoveryTrack(
+                            id = song.id,
+                            title = song.title,
+                            artist = song.artist,
+                            thumbnailUrl = song.thumbnailUrl,
+                            isNew = false
+                        )
+                    }
+                }
+                (historyTracks + playlistTracks).distinctBy { it.id }
+            }
+
+            // topArtists: from history entries + playlist songs, counted by artist (blank ignored), most-played first, top 8
+            val topArtists = withContext(Dispatchers.Default) {
+                val allEntries = historyEntries + playlists.flatMap { it.songs }.map { song ->
+                    ListeningHistory.Entry(
+                        trackId = song.id,
+                        completedMs = 0,
+                        timestamp = 0,
+                        title = song.title,
+                        artist = song.artist,
+                        thumbnailUrl = song.thumbnailUrl
+                    )
+                }
+                allEntries
+                    .mapNotNull { it.artist?.trim()?.takeIf { it.isNotBlank() } }
+                    .groupBy { it }
+                    .mapValues { (_, v) -> v.size }
+                    .toList()
+                    .sortedByDescending { it.second }
+                    .take(8)
+                    .map { it.first }
+            }
+
+            // knownIds: all history/playlist/queued ids (exclude set)
+            val knownIds = withContext(Dispatchers.Default) {
+                val historyIds = historyEntries.map { it.trackId }.filter { it.isNotBlank() }.toSet()
+                val playlistIds = playlists.flatMap { it.songs }.map { it.id }.filter { it.isNotBlank() }.toSet()
+                val queuedSongs = app.queueRepository.load()?.second ?: emptyList()
+                val queuedIds = queuedSongs.map { it.id }.filter { it.isNotBlank() }.toSet()
+                historyIds + playlistIds + queuedIds
+            }
+
+            // Launch discovery calls in parallel with runCatching each
+            val discoverWeeklyDeferred = async(Dispatchers.IO) {
+                runCatching { app.discoveryRepository.discoverWeekly(playedPool) }
+                    .onSuccess { list -> discoverWeeklyList = list.map { it.toEntry() } }
+                    .onFailure { _ -> discoverWeeklyList = emptyList() }
+            }
+            val dailyMix1Deferred = async(Dispatchers.IO) {
+                runCatching { app.discoveryRepository.dailyMix(0, playedPool) }
+                    .onSuccess { list -> dailyMix1List = list.map { it.toEntry() } }
+                    .onFailure { _ -> dailyMix1List = emptyList() }
+            }
+            val dailyMix2Deferred = async(Dispatchers.IO) {
+                runCatching { app.discoveryRepository.dailyMix(1, playedPool) }
+                    .onSuccess { list -> dailyMix2List = list.map { it.toEntry() } }
+                    .onFailure { _ -> dailyMix2List = emptyList() }
+            }
+            val recommendedNewDeferred = async(Dispatchers.IO) {
+                runCatching { app.discoveryRepository.newFromTopArtists(topArtists, knownIds, 6) }
+                    .getOrDefault(emptyList())
+            }
+            val newReleasesDeferred = async(Dispatchers.IO) {
+                runCatching { app.discoveryRepository.newReleases(topArtists, knownIds, 10) }
+                    .onSuccess { list -> newReleasesList = list.map { it.toEntry() } }
+                    .onFailure { _ -> newReleasesList = emptyList() }
+            }
+
+            awaitAll(
+                discoverWeeklyDeferred,
+                dailyMix1Deferred,
+                dailyMix2Deferred,
+                recommendedNewDeferred,
+                newReleasesDeferred
+            )
+
+            // 60/40 mix for Recommended for You: newTracks = recommendedNew (isNew=true),
+            // playedTracks = existing model-driven picks mapped to DiscoveryTrack
+            val recommendedNew = recommendedNewDeferred.await()
+            val playedTracks = withContext(Dispatchers.Default) {
+                recommendedTracks.map { entry ->
+                    DiscoveryTrack(
+                        id = entry.trackId,
+                        title = entry.title ?: "Unknown",
+                        artist = entry.artist ?: "Unknown Artist",
+                        thumbnailUrl = entry.thumbnailUrl,
+                        isNew = false
+                    )
+                }
+            }
+            val newTracks = recommendedNew
+            val seed = refreshSignal.toLong()
+            val mixed = withContext(Dispatchers.Default) {
+                app.discoveryRepository.mix(newTracks, playedTracks, newPercent = 40, count = 6, seed = seed)
+            }
+            recommendedTracks = mixed.map { it.toEntry() }
+            recommendedEntries = recommendedTracks
+
+            discoveryLoading = false
+        }
+
         // ── Speed Dial source pool: the local song universe ──────────
         // Built after the sections load so downloads, the persisted queue, the
         // history snapshot and every playlist song are all available.
@@ -622,6 +750,25 @@ fun HomeScreen(
             }
         }
 
+        // ═══ SECTION: New from your artists ═══════════════════════════════
+        if (newReleasesList.isNotEmpty()) {
+            item {
+                Text("New from your artists", style = MaterialTheme.typography.titleSmall,
+                      modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            item {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 4.dp)
+                ) {
+                    items(newReleasesList, key = { entry -> "newrelease_${entry.trackId}" }) { entry ->
+                        RecentPlayedRow(entry = entry,
+                            onClick = { playEntryListCallback(listOf(entry)) })
+                    }
+                }
+            }
+        }
+
         // ═══ SECTION 1 – Your Playlists & Smart Mixes ═══════════════════
         item {
             Text("Your Playlists & Smart Mixes", style = MaterialTheme.typography.titleSmall,
@@ -644,28 +791,34 @@ fun HomeScreen(
                     }
                 }
                 item(key = "mix_discover_weekly") {
-                    SmartMixTile(
-                        mixId = "discover_weekly", name = "Discover Weekly", idx = 1,
-                        colors = smartMixColors,
-                        history = historyEntries,
-                        onClick = { playEntryListCallback(entriesForMix("discover_weekly", historyEntries)) }
-                    )
+                    if (discoverWeeklyList.isNotEmpty()) {
+                        SmartMixTile(
+                            mixId = "discover_weekly", name = "Discover Weekly", idx = 1,
+                            colors = smartMixColors,
+                            history = discoverWeeklyList,
+                            onClick = { playEntryListCallback(discoverWeeklyList) }
+                        )
+                    }
                 }
                 item(key = "mix_daily_mix_1") {
-                    SmartMixTile(
-                        mixId = "daily_mix_1", name = "Daily Mix 1", idx = 2,
-                        colors = smartMixColors,
-                        history = historyEntries,
-                        onClick = { playEntryListCallback(entriesForMix("daily_mix_1", historyEntries)) }
-                    )
+                    if (dailyMix1List.isNotEmpty()) {
+                        SmartMixTile(
+                            mixId = "daily_mix_1", name = "Daily Mix 1", idx = 2,
+                            colors = smartMixColors,
+                            history = dailyMix1List,
+                            onClick = { playEntryListCallback(dailyMix1List) }
+                        )
+                    }
                 }
                 item(key = "mix_daily_mix_2") {
-                    SmartMixTile(
-                        mixId = "daily_mix_2", name = "Daily Mix 2", idx = 3,
-                        colors = smartMixColors,
-                        history = historyEntries,
-                        onClick = { playEntryListCallback(entriesForMix("daily_mix_2", historyEntries)) }
-                    )
+                    if (dailyMix2List.isNotEmpty()) {
+                        SmartMixTile(
+                            mixId = "daily_mix_2", name = "Daily Mix 2", idx = 3,
+                            colors = smartMixColors,
+                            history = dailyMix2List,
+                            onClick = { playEntryListCallback(dailyMix2List) }
+                        )
+                    }
                 }
                 item(key = "mix_liked") {
                     // "Liked" is the LikedSongsRepository, not a history slice: the

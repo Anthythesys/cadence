@@ -27,11 +27,13 @@ import androidx.media3.session.MediaSession
 import com.cadence.app.CadenceApp
 import com.cadence.app.config.AppSettings
 import com.cadence.app.config.SettingsStore
+import com.cadence.app.recommend.DiscoveryTrack
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.pow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 
 /**
  * Media3 [MediaLibraryService] backed player service for Cadence.
@@ -257,8 +259,11 @@ class CadencePlayerService : MediaLibraryService() {
 
     /**
      * If autoQueueEnabled and remaining items are within queueLookahead of the end,
-     * append picks from the app's local pool (recentEntries + playlist songs not already
-     * in the queue) up to the lookahead count. Only logs at debug level.
+     * append picks from a 25% new / 75% played mix built by DiscoveryRepository.
+     * New tracks come from top artists via YouTube search; played tracks from history
+     * + playlist songs not already in the LIVE timeline. Suspend work runs in
+     * serviceScope (Dispatchers.IO), then the resulting media items are appended on
+     * the main thread. Preserves live-id dedupe, blank-id filtering, and convergence.
      */
     private fun attemptAutoQueue() {
         if (settings?.autoQueueEnabled != true) return
@@ -275,60 +280,82 @@ class CadencePlayerService : MediaLibraryService() {
             .filter { it.isNotBlank() }
             .toSet()
 
-        // Build candidate pool: recent history entries + playlist songs, minus anything
-        // already in the live timeline (and minus rows with no id, which can never play).
-        val app = CadenceApp.getInstance(this)
-        val recentEntries = app?.history?.recentEntries(50) ?: emptyList()
-        val playlistSongs = app?.playlistRepository?.load() ?: emptyList()
-        val candidates = mutableListOf<QueuedSong>()
-        for (entry in recentEntries) {
-            if (entry.trackId.isBlank() || liveIds.contains(entry.trackId)) continue
-            candidates.add(
-                QueuedSong(
+        val needed = lookahead - remaining
+        if (needed <= 0) return
+
+        // Snapshot the liveIds and needed count for the coroutine.
+        // The actual suspend work (search + mix) runs in serviceScope on IO.
+        serviceScope.launch {
+            val app = CadenceApp.getInstance(this@CadencePlayerService) ?: return@launch
+
+            // Build playedTracks from history + playlist songs, mapped to DiscoveryTrack.
+            val recentEntries = app.history?.recentEntries(50) ?: emptyList()
+            val playlistSongs = app.playlistRepository?.load() ?: emptyList()
+
+            val playedTracks = mutableListOf<DiscoveryTrack>()
+            for (entry in recentEntries) {
+                if (entry.trackId.isBlank() || liveIds.contains(entry.trackId)) continue
+                playedTracks += DiscoveryTrack(
                     id = entry.trackId,
                     title = entry.title ?: "",
                     artist = entry.artist ?: "",
-                    durationMs = 0,
-                    localUri = null,
-                    needsResolution = true,
-                    source = "youtube"
+                    thumbnailUrl = entry.thumbnailUrl,
+                    isNew = false
                 )
-            )
-        }
-        for (playlist in playlistSongs) {
-            for (ps in playlist.songs) {
-                if (ps.id.isBlank() || liveIds.contains(ps.id)) continue
-                candidates.add(
-                    QueuedSong(
+            }
+            for (playlist in playlistSongs) {
+                for (ps in playlist.songs) {
+                    if (ps.id.isBlank() || liveIds.contains(ps.id)) continue
+                    playedTracks += DiscoveryTrack(
                         id = ps.id,
                         title = ps.title,
                         artist = ps.artist,
-                        durationMs = ps.durationMs,
-                        localUri = ps.localUri,
-                        needsResolution = ps.localUri == null,
-                        source = ps.source
+                        thumbnailUrl = ps.thumbnailUrl,
+                        isNew = false
                     )
+                }
+            }
+            val playedDeduped = playedTracks.distinctBy { it.id }
+
+            // Top ~8 artists by frequency in playedTracks (same pool used for new tracks).
+            val topArtists = playedDeduped.asSequence()
+                .map { it.artist.trim() }
+                .filter { it.isNotEmpty() }
+                .groupingBy { it }
+                .eachCount()
+                .entries
+                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+                .map { it.key }
+                .take(8)
+                .toList()
+
+            // Fetch new tracks from top artists, excluding live + played ids.
+            val excludeIds = liveIds + playedDeduped.map { it.id }.toSet()
+            val newTracks = app.discoveryRepository.newFromTopArtists(topArtists, excludeIds, needed)
+
+            // Mix 25% new / 75% played, seeded per day for stability.
+            val seed = System.currentTimeMillis() / 86_400_000L // daily epoch
+            val mixed = app.discoveryRepository.mix(newTracks, playedDeduped, newPercent = 25, count = needed, seed = seed)
+
+            if (mixed.isEmpty()) return@launch
+
+            // Build media items and append on the main thread.
+            val mediaItems = mixed.map { track ->
+                buildMediaItem(
+                    id = track.id,
+                    title = track.title,
+                    artist = track.artist,
+                    thumbnailUrl = track.thumbnailUrl,
+                    localFile = null // discovery tracks are online-only
                 )
+            }
+
+            withContext(Dispatchers.Main) {
+                val exoPlayer = this@CadencePlayerService.player ?: return@withContext
+                exoPlayer.addMediaItems(mediaItems)
+                Log.d(tag, "Auto-queue added ${mediaItems.size} songs (remaining $remaining, 25% new)")
             }
         }
-        val toAdd = candidates.distinctBy { it.id }.take(lookahead - remaining)
-        if (toAdd.isEmpty()) return
-
-        Log.d(tag, "Auto-queue adding ${toAdd.size} songs (remaining $remaining)")
-        // Append to the PLAYER so the timeline actually grows; the resulting
-        // onTimelineChanged persists the mirrored queue with the live index.
-        // Listener callbacks already run on the app main thread.
-        player.addMediaItems(
-            toAdd.map { song ->
-                com.cadence.app.playback.buildMediaItem(
-                    id = song.id,
-                    title = song.title,
-                    artist = song.artist,
-                    thumbnailUrl = null,
-                    localFile = song.localUri?.let { java.io.File(it) }
-                )
-            }
-        )
     }
 
     /**

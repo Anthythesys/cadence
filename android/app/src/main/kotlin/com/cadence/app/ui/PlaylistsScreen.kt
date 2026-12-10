@@ -83,11 +83,14 @@ import com.cadence.app.data.PlaylistSong
 import com.cadence.app.playback.buildMediaItem
 import com.cadence.app.playback.PlaybackController
 import com.cadence.app.playback.QueuedSong
+import com.cadence.app.recommend.DiscoveryRepository
+import com.cadence.app.recommend.DiscoveryTrack
 import com.cadence.app.recommend.ListeningHistory
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.runCatching
 import java.io.File
 
 import androidx.compose.material3.CircularProgressIndicator
@@ -130,6 +133,10 @@ fun PlaylistsScreen(
     // The "Liked" smart mix reads LikedSongsRepository instead of guessing from
     // history: rows without a trackId cannot resolve, so they are dropped here.
     var likedEntries by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
+    // Discovery-driven smart mixes (loaded from DiscoveryRepository).
+    var discoverWeeklyEntries by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
+    var dailyMix1Entries by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
+    var dailyMix2Entries by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
     var playlistRevision by remember { mutableIntStateOf(0) }
 
     val downloadRepository: DownloadRepository = app.downloadRepository
@@ -211,6 +218,61 @@ fun PlaylistsScreen(
         }
         mixHistory = loaded.first
         likedEntries = loaded.second
+    }
+
+    // Discovery-driven smart mixes (Discover Weekly, Daily Mix 1/2) from DiscoveryRepository.
+    // Played pool = history entries + playlist songs mapped to DiscoveryTrack.
+    // Wrapped in runCatching so failures degrade to empty lists (tiles hidden).
+    LaunchedEffect(Unit) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val playedPool = runCatching {
+                    val historyEntries = app.history.recentEntries(200).distinctBy { it.trackId }
+                    val playlistSongs = app.playlistRepository.load().flatMap { it.songs }
+                    val pool = mutableListOf<DiscoveryTrack>()
+                    for (entry in historyEntries) {
+                        if (entry.trackId.isNotBlank()) {
+                            pool += DiscoveryTrack(
+                                id = entry.trackId,
+                                title = entry.title ?: "",
+                                artist = entry.artist ?: "",
+                                thumbnailUrl = entry.thumbnailUrl,
+                                isNew = false
+                            )
+                        }
+                    }
+                    for (ps in playlistSongs) {
+                        if (ps.id.isNotBlank()) {
+                            pool += DiscoveryTrack(
+                                id = ps.id,
+                                title = ps.title,
+                                artist = ps.artist,
+                                thumbnailUrl = ps.thumbnailUrl,
+                                isNew = false
+                            )
+                        }
+                    }
+                    pool.distinctBy { it.id }
+                }.getOrDefault(emptyList())
+
+                val discoverWeekly = runCatching { app.discoveryRepository.discoverWeekly(playedPool, limit = 10, force = false) }
+                    .getOrDefault(emptyList())
+                    .map { it.toEntry() }
+
+                val dailyMix1 = runCatching { app.discoveryRepository.dailyMix(0, playedPool, limit = 10, force = false) }
+                    .getOrDefault(emptyList())
+                    .map { it.toEntry() }
+
+                val dailyMix2 = runCatching { app.discoveryRepository.dailyMix(1, playedPool, limit = 10, force = false) }
+                    .getOrDefault(emptyList())
+                    .map { it.toEntry() }
+
+                Triple(discoverWeekly, dailyMix1, dailyMix2)
+            }
+            discoverWeeklyEntries = result.first
+            dailyMix1Entries = result.second
+            dailyMix2Entries = result.third
+        }
     }
 
     // Counts for the two synthetic playlists above the user list. The detail
@@ -342,10 +404,17 @@ fun PlaylistsScreen(
             )
         }
         openMix != null -> {
+            val entries = when (openMix) {
+                "discover_weekly" -> discoverWeeklyEntries
+                "daily_mix_1" -> dailyMix1Entries
+                "daily_mix_2" -> dailyMix2Entries
+                "liked" -> likedEntries
+                else -> emptyList<ListeningHistory.Entry>()
+            }
             MixSongsScreen(
                 mixId = openMix,
                 mixName = mixNameFor(openMix),
-                entries = entriesForMix(openMix, mixHistory, likedEntries),
+                entries = entries,
                 controller = controller,
                 notice = noticeMessage,
                 onBack = { openMixId = null },
@@ -436,10 +505,15 @@ fun PlaylistsScreen(
                     }
                     }
                 } else {
-                    // Smart mixes render when there is anything to slice: recent
-                    // history for the three history mixes, or liked songs for the
-                    // "Liked" mix (which reads LikedSongsRepository, not history).
-                    if (mixHistory.isNotEmpty() || likedEntries.isNotEmpty()) {
+                    // Smart mixes: Discover Weekly, Daily Mix 1/2 from DiscoveryRepository,
+                    // plus the real Liked list. Empty tiles are hidden.
+                    val smartMixData = listOf(
+                        Triple("discover_weekly", "Discover Weekly", discoverWeeklyEntries),
+                        Triple("daily_mix_1", "Daily Mix 1", dailyMix1Entries),
+                        Triple("daily_mix_2", "Daily Mix 2", dailyMix2Entries),
+                        Triple("liked", "Liked", likedEntries)
+                    )
+                    if (smartMixData.any { it.third.isNotEmpty() }) {
                         item(key = "smart_mixes") {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Text(
@@ -452,8 +526,7 @@ fun PlaylistsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     contentPadding = PaddingValues(bottom = 4.dp)
                                 ) {
-                                    items(SMART_MIXES, key = { mix -> "mix_${mix.first}" }) { (mixId, mixName) ->
-                                        val entries = entriesForMix(mixId, mixHistory, likedEntries)
+                                    items(smartMixData, key = { mix -> "mix_${mix.first}" }) { (mixId, mixName, entries) ->
                                         if (entries.isNotEmpty()) {
                                             SmartMixChip(
                                                 name = mixName,
