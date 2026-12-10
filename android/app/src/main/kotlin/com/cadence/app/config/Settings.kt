@@ -28,7 +28,11 @@ data class AppSettings(
     val spotifyAccessToken: String = "",
     // --- Listening preferences (defaulted so existing pref blobs load unchanged) ---
     val preferredArtists: List<String> = emptyList(),
-    val preferredGenres: List<String> = emptyList()
+    val preferredGenres: List<String> = emptyList(),
+    // --- Appearance override ---
+    // "#RRGGBB" hex of a user-picked secondary colour, or null to keep the theme default.
+    // Null by default so older pref blobs (which never wrote the key) load unchanged.
+    val secondaryColorHex: String? = null
 )
 
 private const val KEY_SETTINGS = "com.cadence.app.settings"

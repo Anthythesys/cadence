@@ -6,17 +6,22 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -47,7 +52,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,6 +84,36 @@ import java.util.Random
 private const val PREFERENCES_FILE = "com.cadence.app.prefs"
 
 private val AUDIO_QUALITIES = listOf("low", "medium", "high", "lossless")
+
+/**
+ * Preset secondary colours offered in Settings → Appearance. Each entry is the
+ * "#RRGGBB" hex persisted to [AppSettings.secondaryColorHex] plus the swatch label.
+ */
+private val SECONDARY_COLOR_PRESETS: List<Pair<String, String>> = listOf(
+    "#6750A4" to "Purple",
+    "#2962FF" to "Blue",
+    "#2E7D32" to "Green",
+    "#F9A825" to "Amber",
+    "#C62828" to "Red",
+    "#00796B" to "Teal",
+    "#EF6C00" to "Orange",
+    "#C2185B" to "Pink"
+)
+
+/** Diameter of one secondary-colour swatch dot. */
+private val COLOR_SWATCH_SIZE = 36.dp
+
+/** Swatches laid out per row in [SecondaryColorRow] (narrow screens stay readable). */
+private const val SECONDARY_COLORS_PER_ROW = 5
+
+private val HEX_COLOR = Regex("^#?[0-9a-fA-F]{6}$")
+
+/** Parse a "#RRGGBB"/"RRGGBB" string into an opaque [Color]; null when malformed. */
+private fun parseHexColor(hex: String?): Color? {
+    val raw = hex?.trim() ?: return null
+    if (!HEX_COLOR.matches(raw)) return null
+    return Color(0xFF000000L or raw.removePrefix("#").toLong(16))
+}
 
 /**
  * One selectable genre chip. [label] is what the user sees; [keys] are the lowercase
@@ -206,39 +247,7 @@ fun SettingsScreen(
             }
         }
         item {
-            SectionHeader("Playback & queue")
-        }
-        item {
-            SettingsCard {
-                SettingStepperRow(
-                    label = "Max consecutive errors",
-                    subtitle = "Give up after this many stream failures",
-                    value = settings.maxConsecutiveErrors,
-                    min = 0,
-                    max = 8
-                ) { persist(settings.copy(maxConsecutiveErrors = it)) }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                SettingStepperRow(
-                    label = "Stream cache TTL",
-                    subtitle = "Minutes to keep resolved stream URLs",
-                    value = settings.streamCacheTtlMinutes,
-                    min = 0,
-                    max = 120
-                ) { persist(settings.copy(streamCacheTtlMinutes = it)) }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                SettingStepperRow(
-                    label = "Queue lookahead",
-                    subtitle = "Tracks ranked ahead of the current one",
-                    value = settings.queueLookahead,
-                    min = 0,
-                    max = 20
-                ) { persist(settings.copy(queueLookahead = it)) }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-            }
-        }
-
-        item {
-            SectionHeader("General")
+            SectionHeader("Appearance")
         }
         item {
             SettingsCard {
@@ -272,27 +281,56 @@ fun SettingsScreen(
                     )
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                SecondaryColorRow(
+                    selectedHex = settings.secondaryColorHex,
+                    onSelect = { hex -> persist(settings.copy(secondaryColorHex = hex)) }
+                )
+            }
+        }
+
+        item {
+            SectionHeader("Playback & queue")
+        }
+        item {
+            SettingsCard {
+                SettingStepperRow(
+                    label = "Queue lookahead",
+                    subtitle = "Tracks ranked ahead of the current one",
+                    value = settings.queueLookahead,
+                    min = 0,
+                    max = 20
+                ) { persist(settings.copy(queueLookahead = it)) }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 SettingSwitchRow(
                     label = "Auto queue",
                     subtitle = "Keep the queue filled with fresh picks",
                     checked = settings.autoQueueEnabled
                 ) { persist(settings.copy(autoQueueEnabled = it)) }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                SettingSwitchRow(
-                    label = "Lyrics",
-                    subtitle = "Fetch lyric text from LRCLIB",
-                    checked = settings.lyricsEnabled
-                ) { persist(settings.copy(lyricsEnabled = it)) }
+                SettingStepperRow(
+                    label = "Max consecutive errors",
+                    subtitle = "Give up after this many stream failures",
+                    value = settings.maxConsecutiveErrors,
+                    min = 0,
+                    max = 8
+                ) { persist(settings.copy(maxConsecutiveErrors = it)) }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                SettingStepperRow(
+                    label = "Stream cache TTL",
+                    subtitle = "Minutes to keep resolved stream URLs",
+                    value = settings.streamCacheTtlMinutes,
+                    min = 0,
+                    max = 120
+                ) { persist(settings.copy(streamCacheTtlMinutes = it)) }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 SettingQualityRow(selected = settings.audioQuality) {
                     persist(settings.copy(audioQuality = it))
                 }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             }
         }
 
         item {
-            SectionHeader("Listening Preferences")
+            SectionHeader("Recommendations")
         }
         item {
             SettingsCard {
@@ -303,7 +341,20 @@ fun SettingsScreen(
         }
 
         item {
-            SectionHeader("Spotify")
+            SectionHeader("Lyrics")
+        }
+        item {
+            SettingsCard {
+                SettingSwitchRow(
+                    label = "Lyrics",
+                    subtitle = "Fetch lyric text from LRCLIB",
+                    checked = settings.lyricsEnabled
+                ) { persist(settings.copy(lyricsEnabled = it)) }
+            }
+        }
+
+        item {
+            SectionHeader("Account")
         }
         item {
             SettingsCard {
@@ -637,6 +688,99 @@ private fun SettingQualityRow(
                     label = { Text(quality) }
                 )
             }
+        }
+    }
+}
+
+/**
+ * Secondary colour picker: theme default plus [SECONDARY_COLOR_PRESETS].
+ *
+ * A selection is persisted as a "#RRGGBB" hex string through the existing persist()
+ * path — [AppSettings.secondaryColorHex] null keeps the theme's own secondary colour.
+ */
+@Composable
+private fun SecondaryColorRow(
+    selectedHex: String?,
+    onSelect: (String?) -> Unit
+) {
+    val swatches: List<Pair<String?, String>> =
+        listOf(null to "Theme default") + SECONDARY_COLOR_PRESETS
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp)
+    ) {
+        Text(
+            text = "Secondary colour",
+            style = MaterialTheme.typography.titleSmall
+        )
+        Text(
+            text = "Accent for buttons and highlights across the app",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(12.dp))
+        swatches.chunked(SECONDARY_COLORS_PER_ROW).forEach { rowSwatches ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                rowSwatches.forEach { (hex, name) ->
+                    ColorSwatch(
+                        color = if (hex == null) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            parseHexColor(hex) ?: MaterialTheme.colorScheme.secondary
+                        },
+                        selected = hex == selectedHex,
+                        label = name,
+                        onClick = { onSelect(hex) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+/** Circular colour dot; [selected] adds a ring plus a contrast-safe check. */
+@Composable
+private fun ColorSwatch(
+    color: Color,
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(COLOR_SWATCH_SIZE)
+            .clip(CircleShape)
+            .background(color)
+            .border(
+                width = if (selected) 3.dp else 1.dp,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                },
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick)
+            .semantics {
+                contentDescription = label
+                this.selected = selected
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (selected) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = null,
+                tint = if (color.luminance() > 0.5f) Color.Black else Color.White,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

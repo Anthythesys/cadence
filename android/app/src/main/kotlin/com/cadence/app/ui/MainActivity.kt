@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import com.cadence.app.ui.CadenceIcons
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,10 +53,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.cadence.app.CadenceApp
 import com.cadence.app.config.SettingsStore
 import com.cadence.app.playback.PlaybackController
@@ -74,16 +79,39 @@ class MainActivity : ComponentActivity() {
         setContent {
             val prefs = getSharedPreferences(PREFERENCES_FILE, Context.MODE_PRIVATE)
             var themeMode by rememberSaveable { mutableStateOf(SettingsStore.load(prefs).themeMode) }
+            var secondaryColorHex by rememberSaveable { mutableStateOf(SettingsStore.load(prefs).secondaryColorHex) }
+            // Settings writes both preferences straight to prefs; pick the values up on
+            // ON_RESUME (the Settings screen is a full-screen overlay) so a change
+            // repaints the whole app immediately, same as the theme-mode callback.
+            DisposableEffect(Unit) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        val current = SettingsStore.load(prefs)
+                        themeMode = current.themeMode
+                        secondaryColorHex = current.secondaryColorHex
+                    }
+                }
+                this@MainActivity.lifecycle.addObserver(observer)
+                onDispose { this@MainActivity.lifecycle.removeObserver(observer) }
+            }
             CadenceTheme(themeMode = themeMode) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    if (app == null) {
-                        AppUnavailableScreen()
-                    } else {
-                        CadenceScaffold(
-                            app = app,
-                            themeMode = themeMode,
-                            onThemeModeChange = { themeMode = it }
-                        )
+                // A picked secondary colour overrides the scheme's secondary roles only;
+                // null keeps whatever CadenceTheme built for the current theme mode.
+                val themedColorScheme = withSecondaryColorOverride(
+                    colorScheme = MaterialTheme.colorScheme,
+                    hex = secondaryColorHex
+                )
+                MaterialTheme(colorScheme = themedColorScheme) {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        if (app == null) {
+                            AppUnavailableScreen()
+                        } else {
+                            CadenceScaffold(
+                                app = app,
+                                themeMode = themeMode,
+                                onThemeModeChange = { themeMode = it }
+                            )
+                        }
                     }
                 }
             }
@@ -95,6 +123,103 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         handleSpotifyCallback(intent)
     }
+}
+
+/** ###RRGGBB / #RRGGBB string accepted by the secondary colour picker. */
+private val HEX_COLOR = Regex("^#?[0-9a-fA-F]{6}$")
+
+/**
+ * Overlay a user-picked secondary colour (Settings → Appearance) onto [colorScheme].
+ *
+ * Only the secondary roles change — [ColorScheme.secondary], [ColorScheme.secondaryContainer]
+ * and [ColorScheme.onSecondary] — and they are derived with plain lightness math:
+ * the container is nudged darker in a dark scheme and lighter in a light one, while
+ * on-secondary is whichever of black/white reads better on the accent. A null or
+ * malformed [hex] returns the scheme untouched, i.e. the theme default.
+ */
+private fun withSecondaryColorOverride(colorScheme: ColorScheme, hex: String?): ColorScheme {
+    val secondary = parseHexColor(hex) ?: return colorScheme
+    val dark = colorScheme.background.luminance() < 0.5f
+    return colorScheme.copy(
+        secondary = secondary,
+        secondaryContainer = shiftLightness(
+            secondary,
+            if (dark) SECONDARY_LIGHTNESS_STEP_DARK else SECONDARY_LIGHTNESS_STEP_LIGHT
+        ),
+        onSecondary = readableOn(secondary)
+    )
+}
+
+/** "#RRGGBB" (with or without "#") -> opaque [Color]; null for anything else. */
+private fun parseHexColor(hex: String?): Color? {
+    val raw = hex?.trim() ?: return null
+    if (!HEX_COLOR.matches(raw)) return null
+    return Color(0xFF000000L or raw.removePrefix("#").toLong(16))
+}
+
+/** Black or white, whichever contrasts better against [color]. */
+private fun readableOn(color: Color): Color =
+    if (color.luminance() > 0.45f) Color.Black else Color.White
+
+/** Lightness nudges used for the secondary-container variant. */
+private const val SECONDARY_LIGHTNESS_STEP_DARK = -0.14f
+private const val SECONDARY_LIGHTNESS_STEP_LIGHT = 0.16f
+
+/** RGB (0..1 channels) -> HSL as [hue 0..360, saturation 0..1, lightness 0..1]. */
+private fun rgbToHsl(r: Float, g: Float, b: Float, out: FloatArray) {
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val l = (max + min) / 2f
+    if (max == min) {
+        out[0] = 0f
+        out[1] = 0f
+        out[2] = l
+        return
+    }
+    val d = max - min
+    out[1] = if (l > 0.5f) d / (2f - max - min) else d / (max + min)
+    out[0] = when (max) {
+        r -> (((g - b) / d + (if (g < b) 6f else 0f))) * 60f
+        g -> ((b - r) / d + 2f) * 60f
+        else -> ((r - g) / d + 4f) * 60f
+    }
+    out[2] = l
+}
+
+/** HSL (hue in degrees) back to an opaque [Color]. */
+private fun hslToColor(hueDegrees: Float, saturation: Float, lightness: Float): Color {
+    val h = (((hueDegrees % 360f) + 360f) % 360f) / 360f
+    val q = if (lightness < 0.5f) {
+        lightness * (1f + saturation)
+    } else {
+        lightness + saturation - lightness * saturation
+    }
+    val p = 2f * lightness - q
+    return Color(
+        red = hslChannel(h + 1f / 3f, p, q),
+        green = hslChannel(h, p, q),
+        blue = hslChannel(h - 1f / 3f, p, q)
+    )
+}
+
+/** One HSL channel (see the classic hue-to-RGB helper). */
+private fun hslChannel(t: Float, p: Float, q: Float): Float {
+    var v = t
+    if (v < 0f) v += 1f
+    if (v > 1f) v -= 1f
+    return when {
+        v < 1f / 6f -> p + (q - p) * 6f * v
+        v < 1f / 2f -> q
+        v < 2f / 3f -> p + (q - p) * (2f / 3f - v) * 6f
+        else -> p
+    }
+}
+
+/** Nudge a colour's HSL lightness by [delta], keeping hue and saturation. */
+private fun shiftLightness(color: Color, delta: Float): Color {
+    val hsl = FloatArray(3)
+    rgbToHsl(color.red, color.green, color.blue, hsl)
+    return hslToColor(hsl[0], hsl[1], (hsl[2] + delta).coerceIn(0f, 1f))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
