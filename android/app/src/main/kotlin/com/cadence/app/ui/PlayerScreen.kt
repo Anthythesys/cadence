@@ -5,6 +5,10 @@ package com.cadence.app.ui
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -87,14 +92,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.session.SessionCommand
 import coil.compose.AsyncImage
 import com.cadence.app.CadenceApp
 import com.cadence.app.config.AppSettings
 import com.cadence.app.config.SettingsStore
+import com.cadence.app.playback.AudioOutputs
+import com.cadence.app.playback.CadencePlayerService
 import com.cadence.app.playback.PlaybackController
 import com.cadence.app.data.LrcParser
 import com.cadence.app.data.LyricsRepository
 import com.cadence.app.data.LyricsResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -476,7 +486,8 @@ private fun PlayerContent(
             timerRemainingMs = controller?.sleepTimerRemainingMs ?: 0L,
             onSetTimer = { minutes -> controller?.setSleepTimer(minutes) },
             onCancelTimer = { controller?.cancelSleepTimer() },
-            onOpenQueue = onOpenQueue
+            onOpenQueue = onOpenQueue,
+            controller = controller
         )
     }
 
@@ -521,18 +532,21 @@ private fun PlayerContent(
 
 /**
  * ⋮ overflow for player extras: the sleep timer (custom minutes dialog), turning an
- * armed timer off, and jumping to the Queue tab (the same List icon the nav bar uses).
- * MoreVert and List ship in material-icons-core, so both are used directly.
+ * armed timer off, jumping to the Queue tab (the same List icon the nav bar uses), and
+ * audio-output switching. MoreVert and List ship in material-icons-core, so both are
+ * used directly.
  */
 @Composable
 private fun PlayerOverflowMenu(
     timerRemainingMs: Long,
     onSetTimer: (Int) -> Unit,
     onCancelTimer: () -> Unit,
-    onOpenQueue: () -> Unit = {}
+    onOpenQueue: () -> Unit = {},
+    controller: PlaybackController? = null
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var showTimerDialog by remember { mutableStateOf(false) }
+    var showOutputDialog by remember { mutableStateOf(false) }
     val armed = timerRemainingMs > 0L
 
     Box {
@@ -566,6 +580,13 @@ private fun PlayerOverflowMenu(
                 }
             )
             DropdownMenuItem(
+                text = { Text("Audio output…") },
+                onClick = {
+                    menuExpanded = false
+                    showOutputDialog = true
+                }
+            )
+            DropdownMenuItem(
                 text = {
                     Text(
                         if (armed) {
@@ -592,6 +613,161 @@ private fun PlayerOverflowMenu(
                 onSetTimer(minutes)
             }
         )
+    }
+
+    if (showOutputDialog) {
+        AudioOutputDialog(
+            controller = controller,
+            onDismiss = { showOutputDialog = false }
+        )
+    }
+}
+
+/**
+ * Audio-output dialog: lists the sound outputs currently attached (speaker, wired
+ * headset, Bluetooth, USB, ...) from [AudioManager.getDevices] with friendly labels, plus
+ * an "Automatic" row that hands routing back to Android. The persisted selection is
+ * shown as checked. Tapping a row switches ExoPlayer's preferred audio output device
+ * through the service's custom session command (the player API is ExoPlayer-only, so
+ * [androidx.media3.session.MediaController] cannot reach it directly).
+ */
+@Composable
+private fun AudioOutputDialog(
+    controller: PlaybackController?,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val devices = remember { AudioOutputs.list(context) }
+    val current = remember { AudioOutputs.currentSelection(context) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Audio output") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                AudioOutputRow(
+                    title = "Automatic",
+                    subtitle = "Let Android choose the output",
+                    selected = current == null,
+                    onClick = {
+                        selectAudioOutput(controller, null)
+                        onDismiss()
+                    }
+                )
+                devices.forEach { device ->
+                    AudioOutputRow(
+                        title = AudioOutputs.label(device),
+                        subtitle = device.productName?.toString()?.takeIf { it.isNotBlank() },
+                        selected = device == current,
+                        onClick = {
+                            selectAudioOutput(controller, device)
+                            onDismiss()
+                        }
+                    )
+                }
+                if (devices.isEmpty()) {
+                    Text(
+                        text = "No output devices reported.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done")
+            }
+        }
+    )
+}
+
+/** One selectable row of [AudioOutputDialog]; the check marks the active route. */
+@Composable
+private fun AudioOutputRow(
+    title: String,
+    subtitle: String?,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                )
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (selected) {
+                Icon(
+                    Icons.Default.Check,
+                    contentDescription = "Current output",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+/** Main-thread handler: MediaController calls must stay on the main thread. */
+private val audioOutputHandler: Handler = Handler(Looper.getMainLooper())
+
+/**
+ * Sends the chosen output to [CadencePlayerService], which applies it to ExoPlayer's
+ * preferred audio output device. A null [device] clears the preference.
+ */
+private fun selectAudioOutput(controller: PlaybackController?, device: AudioDeviceInfo?) {
+    val mediaController = controller?.controller ?: return
+    audioOutputHandler.post {
+        try {
+            val future = mediaController.sendCustomCommand(
+                AudioOutputs.command(),
+                AudioOutputs.selectionBundle(device)
+            )
+            Futures.addCallback(
+                future,
+                object : com.google.common.util.concurrent.FutureCallback<androidx.media3.session.SessionResult> {
+                    override fun onSuccess(result: androidx.media3.session.SessionResult) {
+                        if (result.resultCode != androidx.media3.session.SessionResult.RESULT_SUCCESS) {
+                            android.util.Log.w(
+                                "PlayerScreen",
+                                "Audio output switch failed (${result.resultCode})"
+                            )
+                        }
+                    }
+
+                    override fun onFailure(t: Throwable) {
+                        android.util.Log.w("PlayerScreen", "Audio output switch failed", t)
+                    }
+                },
+                MoreExecutors.directExecutor()
+            )
+        } catch (e: Throwable) {
+            // A controller that went away between tapping and this post.
+            android.util.Log.w("PlayerScreen", "Could not send the audio-output command", e)
+        }
     }
 }
 

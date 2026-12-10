@@ -4,7 +4,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Bundle
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -24,6 +27,9 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionCommands
+import androidx.media3.session.SessionResult
 import com.cadence.app.CadenceApp
 import com.cadence.app.config.AppSettings
 import com.cadence.app.config.SettingsStore
@@ -194,7 +200,62 @@ class CadencePlayerService : MediaLibraryService() {
 
             val callback = object : MediaLibraryService.MediaLibrarySession.Callback {
                 // Library browsing (onGetLibraryRoot, onGetItem, ...) is unused: Cadence
-                // exposes transport controls only; all callbacks keep their defaults.
+                // exposes transport controls only; those callbacks keep their defaults.
+
+                // Grant every default session/library/player command PLUS our custom
+                // audio-output command. MediaControllerImpl rejects a custom command that
+                // is not in the controller's availableSessionCommands ("Controller isn't
+                // allowed to call custom session command"), so it must be declared here.
+                override fun onConnect(
+                    session: MediaSession,
+                    controllerInfo: MediaSession.ControllerInfo
+                ): MediaSession.ConnectionResult {
+                    val command = SessionCommand(ACTION_SET_AUDIO_OUTPUT, Bundle.EMPTY)
+                    val available = SessionCommands.Builder()
+                        .addSessionCommands(
+                            MediaSession.ConnectionResult
+                                .DEFAULT_SESSION_AND_LIBRARY_COMMANDS.commands
+                        )
+                        .add(command)
+                        .build()
+                    return MediaSession.ConnectionResult.accept(
+                        available,
+                        MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                    )
+                }
+
+                /**
+                 * Handles [ACTION_SET_AUDIO_OUTPUT]: the client describes the chosen
+                 * output, which is resolved back to an [AudioDeviceInfo] with
+                 * [AudioManager.getDevices] and applied to the player's preferred audio
+                 * output device. "Automatic" clears the preference.
+                 */
+                override fun onCustomCommand(
+                    session: MediaSession,
+                    controllerInfo: MediaSession.ControllerInfo,
+                    customCommand: SessionCommand,
+                    args: Bundle
+                ): com.google.common.util.concurrent.ListenableFuture<SessionResult> {
+                    if (customCommand.customAction != ACTION_SET_AUDIO_OUTPUT) {
+                        return com.google.common.util.concurrent.Futures.immediateFuture(
+                            SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED)
+                        )
+                    }
+                    val device = AudioOutputs.deviceFrom(
+                        args,
+                        this@CadencePlayerService
+                    )
+                    if (device == null && !args.getBoolean(EXTRA_AUDIO_OUTPUT_AUTOMATIC, false)) {
+                        Log.w(tag, "Selected audio output is no longer connected")
+                        return com.google.common.util.concurrent.Futures.immediateFuture(
+                            SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE)
+                        )
+                    }
+                    applyPreferredAudioOutput(device)
+                    return com.google.common.util.concurrent.Futures.immediateFuture(
+                        SessionResult(SessionResult.RESULT_SUCCESS)
+                    )
+                }
             }
             val session = MediaLibraryService.MediaLibrarySession.Builder(this, exoPlayer, callback)
                 .setId(SESSION_ID)
@@ -205,6 +266,8 @@ class CadencePlayerService : MediaLibraryService() {
             this.player = exoPlayer
             this.mediaLibrarySession = session
             addSession(session)
+            // Fall back to the last explicit output if that device is still connected.
+            restorePreferredAudioOutput()
             return session
         }
     }
@@ -615,6 +678,75 @@ class CadencePlayerService : MediaLibraryService() {
     }
 
     /**
+     * Applies [device] as ExoPlayer's preferred audio output device. A null [device]
+     * (or an unknown one) releases the preference and lets Android route normally.
+     *
+     * This is the real media3 1.5.1 routing API: `ExoPlayer.setPreferredAudioDevice`
+     * ([androidx.media3.exoplayer.ExoPlayer], `@UnstableApi`, `@RequiresApi(23)`). It is
+     * NOT part of [androidx.media3.common.Player], so a [androidx.media3.session
+     * .MediaController] cannot reach it directly — the UI sends it here as the custom
+     * command handled above.
+     *
+     * Player calls are main-thread only; every caller of this runs on the main thread
+     * (onCustomCommand, and [ensureSession] from onCreate).
+     */
+    @Suppress("DEPRECATION")
+    private fun applyPreferredAudioOutput(device: AudioDeviceInfo?) {
+        val exoPlayer = player ?: return
+        // Persist the selection so it can be re-applied on the next service start.
+        persistAudioOutputRoute(device)
+        try {
+            exoPlayer.setPreferredAudioDevice(device)
+            Log.i(
+                tag,
+                if (device == null) {
+                    "Audio output handed back to the system"
+                } else {
+                    "Audio output switched to ${AudioOutputs.label(device)}"
+                }
+            )
+        } catch (e: Throwable) {
+            // A device can vanish between enumeration and this call (unplugged BT sink).
+            Log.w(tag, "Could not set preferred audio output device", e)
+        }
+    }
+
+    /** Remembers the last explicit choice under a stable key, or clears it. */
+    private fun persistAudioOutputRoute(device: AudioDeviceInfo?) {
+        getSharedPreferences(AUDIO_OUTPUT_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(
+                KEY_AUDIO_OUTPUT_ROUTE,
+                device?.let { AudioOutputRouteKey.fromDevice(it).serialize() }
+            )
+            .apply()
+    }
+
+    /**
+     * Best-effort re-apply of the last explicit choice when the service starts: the
+     * player is rebuilt on every service start, so the preference would otherwise be
+     * lost. A device that is no longer connected is skipped (the key stays, so
+     * reunplugging the same output and restarting playback restores it).
+     */
+    private fun restorePreferredAudioOutput() {
+        val saved = AudioOutputRouteKey.parse(
+            getSharedPreferences(AUDIO_OUTPUT_PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_AUDIO_OUTPUT_ROUTE, null)
+        ) ?: return
+        val device = AudioOutputs.find(saved, this)
+        if (device == null) {
+            Log.i(tag, "Saved audio output ${saved.type} (${saved.address}) is not connected")
+            return
+        }
+        try {
+            player?.setPreferredAudioDevice(device)
+            Log.i(tag, "Restored audio output: ${AudioOutputs.label(device)}")
+        } catch (e: Throwable) {
+            Log.w(tag, "Could not restore the preferred audio output device", e)
+        }
+    }
+
+    /**
      * [MediaSessionService] posts its notification on channel
      * [DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID]; create it once so the
      * foreground notification is visible on API 26+.
@@ -641,11 +773,146 @@ class CadencePlayerService : MediaLibraryService() {
         super.onDestroy()
     }
 
-    private companion object {
+    // internal (not private) so the player UI can build the same custom command / extras.
+    internal companion object {
         const val SESSION_ID = "cadence"
         // Must match SettingsScreen's PREFERENCES_FILE.
         const val PREFERENCES_FILE = "com.cadence.app.prefs"
         // ReplayGain-lite target loudness (LUFS) used for volume normalization.
         const val TARGET_LUFS = -14.0
+
+        /** Custom session action driving audio-output switching from the player menu. */
+        const val ACTION_SET_AUDIO_OUTPUT = "com.cadence.app.action.SET_AUDIO_OUTPUT"
+
+        /** Bundle keys describing the selected output (an [AudioDeviceInfo] is not Parcelable). */
+        const val EXTRA_AUDIO_OUTPUT_TYPE = "com.cadence.app.extra.AUDIO_OUTPUT_TYPE"
+        const val EXTRA_AUDIO_OUTPUT_ADDRESS = "com.cadence.app.extra.AUDIO_OUTPUT_ADDRESS"
+        const val EXTRA_AUDIO_OUTPUT_PRODUCT = "com.cadence.app.extra.AUDIO_OUTPUT_PRODUCT"
+
+        /** Set instead of the device keys to hand routing back to Android. */
+        const val EXTRA_AUDIO_OUTPUT_AUTOMATIC = "com.cadence.app.extra.AUDIO_OUTPUT_AUTOMATIC"
+
+        /** Preferences holding the last explicit audio-output selection. */
+        const val AUDIO_OUTPUT_PREFS = "com.cadence.app.playback"
+        const val KEY_AUDIO_OUTPUT_ROUTE = "audio.output.route"
+    }
+}
+
+/**
+ * Audio-output enumeration + labelling shared by the service (which applies the route)
+ * and the player UI (which lists it). ExoPlayer's own routing API takes an
+ * [AudioDeviceInfo], which is exactly what [AudioManager.getDevices] returns, so the
+ * same objects flow from the dialog to the player.
+ */
+object AudioOutputs {
+
+    /** Sound output devices attached right now, the phone speaker first. */
+    fun list(context: Context): List<AudioDeviceInfo> {
+        val manager = context.getSystemService(AudioManager::class.java) ?: return emptyList()
+        // GET_DEVICES_OUTPUTS already returns sound outputs only.
+        return manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .sortedBy { if (it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) 0 else 1 }
+    }
+
+    /** User-facing name for an output device: speaker/wired/Bluetooth labels, not type ints. */
+    fun label(device: AudioDeviceInfo): String = when (device.type) {
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Speaker"
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "Phone"
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "Wired headphones"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Wired headset"
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_BLE_HEADSET,
+        AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth"
+        AudioDeviceInfo.TYPE_USB_DEVICE -> "USB device"
+        AudioDeviceInfo.TYPE_USB_HEADSET -> "USB headset"
+        AudioDeviceInfo.TYPE_HDMI,
+        AudioDeviceInfo.TYPE_HDMI_ARC,
+        AudioDeviceInfo.TYPE_HDMI_EARC -> "HDMI"
+        AudioDeviceInfo.TYPE_LINE_ANALOG -> "Line out (analog)"
+        AudioDeviceInfo.TYPE_LINE_DIGITAL -> "Line out (digital)"
+        AudioDeviceInfo.TYPE_HEARING_AID -> "Hearing aid"
+        else -> device.productName?.toString()?.takeIf { it.isNotBlank() } ?: "Audio output"
+    }
+
+    /** The connected output matching [key], or null when it is no longer attached. */
+    internal fun find(key: AudioOutputRouteKey, context: Context): AudioDeviceInfo? =
+        list(context).firstOrNull { key.matches(it) }
+
+    /** Builds the custom-session-command bundle selecting [device] (null = system default). */
+    fun selectionBundle(device: AudioDeviceInfo?): Bundle = Bundle().apply {
+        if (device == null) {
+            putBoolean(CadencePlayerService.EXTRA_AUDIO_OUTPUT_AUTOMATIC, true)
+        } else {
+            putInt(CadencePlayerService.EXTRA_AUDIO_OUTPUT_TYPE, device.type)
+            putString(
+                CadencePlayerService.EXTRA_AUDIO_OUTPUT_ADDRESS,
+                device.address?.toString()
+            )
+            putString(
+                CadencePlayerService.EXTRA_AUDIO_OUTPUT_PRODUCT,
+                device.productName?.toString()
+            )
+        }
+    }
+
+    /** Inverse of [selectionBundle]; null when routing should stay automatic. */
+    internal fun deviceFrom(args: Bundle, context: Context): AudioDeviceInfo? {
+        if (args.getBoolean(CadencePlayerService.EXTRA_AUDIO_OUTPUT_AUTOMATIC, false)) return null
+        val key = AudioOutputRouteKey(
+            type = args.getInt(CadencePlayerService.EXTRA_AUDIO_OUTPUT_TYPE),
+            address = args.getString(CadencePlayerService.EXTRA_AUDIO_OUTPUT_ADDRESS).orEmpty(),
+            productName = args.getString(CadencePlayerService.EXTRA_AUDIO_OUTPUT_PRODUCT).orEmpty()
+        )
+        return AudioOutputs.find(key, context)
+    }
+
+    /** The custom session command the player UI sends to switch outputs. */
+    fun command(): SessionCommand =
+        SessionCommand(CadencePlayerService.ACTION_SET_AUDIO_OUTPUT, Bundle.EMPTY)
+
+    /**
+     * The output the service last pinned (and that is still connected), or null when
+     * routing is left to Android — what the dialog shows as the checked row.
+     */
+    fun currentSelection(context: Context): AudioDeviceInfo? {
+        val raw = context
+            .getSharedPreferences(CadencePlayerService.AUDIO_OUTPUT_PREFS, Context.MODE_PRIVATE)
+            .getString(CadencePlayerService.KEY_AUDIO_OUTPUT_ROUTE, null)
+        return find(AudioOutputRouteKey.parse(raw) ?: return null, context)
+    }
+}
+
+/**
+ * Stable identity of an output device, so a remembered selection can be re-found in
+ * [AudioManager.getDevices]. Wired outputs report an empty address, so the product name
+ * is kept as the disambiguator there; BT sinks keep their address (MAC).
+ */
+internal data class AudioOutputRouteKey(
+    val type: Int,
+    val address: String,
+    val productName: String
+) {
+    fun serialize(): String =
+        listOf(type, address, productName).joinToString("|")
+
+    fun matches(device: AudioDeviceInfo): Boolean =
+        device.type == type &&
+            device.productName?.toString() == productName &&
+            (address.isEmpty() || device.address?.toString() == address)
+
+    companion object {
+        fun fromDevice(device: AudioDeviceInfo): AudioOutputRouteKey =
+            AudioOutputRouteKey(
+                type = device.type,
+                address = device.address?.toString().orEmpty(),
+                productName = device.productName?.toString().orEmpty()
+            )
+
+        fun parse(raw: String?): AudioOutputRouteKey? {
+            if (raw.isNullOrBlank()) return null
+            val parts = raw.split("|")
+            if (parts.size < 3) return null
+            return AudioOutputRouteKey(parts[0].toIntOrNull() ?: return null, parts[1], parts.drop(2).joinToString("|"))
+        }
     }
 }
