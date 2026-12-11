@@ -155,6 +155,7 @@ fun HomeScreen(
     controller: PlaybackController,
     refreshSignal: Int,
     onRefresh: () -> Unit,
+    onOpenQueue: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
