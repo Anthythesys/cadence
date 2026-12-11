@@ -211,13 +211,15 @@ class CadencePlayerService : MediaLibraryService() {
                     session: MediaSession,
                     controllerInfo: MediaSession.ControllerInfo
                 ): MediaSession.ConnectionResult {
-                    val command = SessionCommand(ACTION_SET_AUDIO_OUTPUT, Bundle.EMPTY)
+                    val audioCommand = SessionCommand(ACTION_SET_AUDIO_OUTPUT, Bundle.EMPTY)
+                    val likeCommand = SessionCommand(ACTION_LIKE, Bundle.EMPTY)
                     val available = SessionCommands.Builder()
                         .addSessionCommands(
                             MediaSession.ConnectionResult
                                 .DEFAULT_SESSION_AND_LIBRARY_COMMANDS.commands
                         )
-                        .add(command)
+                        .add(audioCommand)
+                        .add(likeCommand)
                         .build()
                     return MediaSession.ConnectionResult.accept(
                         available,
@@ -230,6 +232,9 @@ class CadencePlayerService : MediaLibraryService() {
                  * output, which is resolved back to an [AudioDeviceInfo] with
                  * [AudioManager.getDevices] and applied to the player's preferred audio
                  * output device. "Automatic" clears the preference.
+                 *
+                 * Also handles [ACTION_LIKE]: toggles the like state for the currently
+                 * playing track.
                  */
                 override fun onCustomCommand(
                     session: MediaSession,
@@ -237,24 +242,44 @@ class CadencePlayerService : MediaLibraryService() {
                     customCommand: SessionCommand,
                     args: Bundle
                 ): com.google.common.util.concurrent.ListenableFuture<SessionResult> {
-                    if (customCommand.customAction != ACTION_SET_AUDIO_OUTPUT) {
+                    if (customCommand.customAction == ACTION_SET_AUDIO_OUTPUT) {
+                        val device = AudioOutputs.deviceFrom(
+                            args,
+                            this@CadencePlayerService
+                        )
+                        if (device == null && !args.getBoolean(EXTRA_AUDIO_OUTPUT_AUTOMATIC, false)) {
+                            Log.w(tag, "Selected audio output is no longer connected")
+                            return com.google.common.util.concurrent.Futures.immediateFuture(
+                                SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE)
+                            )
+                        }
+                        applyPreferredAudioOutput(device)
                         return com.google.common.util.concurrent.Futures.immediateFuture(
-                            SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED)
+                            SessionResult(SessionResult.RESULT_SUCCESS)
                         )
                     }
-                    val device = AudioOutputs.deviceFrom(
-                        args,
-                        this@CadencePlayerService
-                    )
-                    if (device == null && !args.getBoolean(EXTRA_AUDIO_OUTPUT_AUTOMATIC, false)) {
-                        Log.w(tag, "Selected audio output is no longer connected")
+                    if (customCommand.customAction == ACTION_LIKE) {
+                        val app = CadenceApp.getInstance(this@CadencePlayerService)
+                        val currentItem = player?.currentMediaItem
+                        val mediaId = currentItem?.mediaId
+                        val title = currentItem?.mediaMetadata?.title?.toString()
+                        val artist = currentItem?.mediaMetadata?.artist?.toString()
+                        if (app != null && mediaId != null && title != null && artist != null) {
+                            // Toggle like on IO thread
+                            serviceScope.launch {
+                                val nowLiked = app.likedSongs.toggle(mediaId, title, artist)
+                                // If we just liked it and it was previously disliked, clear the dislike
+                                if (nowLiked && app.dislikedSongs.isDisliked(title, artist)) {
+                                    app.dislikedSongs.remove(title, artist)
+                                }
+                            }
+                        }
                         return com.google.common.util.concurrent.Futures.immediateFuture(
-                            SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE)
+                            SessionResult(SessionResult.RESULT_SUCCESS)
                         )
                     }
-                    applyPreferredAudioOutput(device)
                     return com.google.common.util.concurrent.Futures.immediateFuture(
-                        SessionResult(SessionResult.RESULT_SUCCESS)
+                        SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED)
                     )
                 }
             }
@@ -805,6 +830,9 @@ class CadencePlayerService : MediaLibraryService() {
 
         /** Custom session action driving audio-output switching from the player menu. */
         const val ACTION_SET_AUDIO_OUTPUT = "com.cadence.app.action.SET_AUDIO_OUTPUT"
+
+        /** Custom session action to toggle like on the current track. */
+        const val ACTION_LIKE = "com.cadence.app.action.LIKE"
 
         /** Bundle keys describing the selected output (an [AudioDeviceInfo] is not Parcelable). */
         const val EXTRA_AUDIO_OUTPUT_TYPE = "com.cadence.app.extra.AUDIO_OUTPUT_TYPE"
