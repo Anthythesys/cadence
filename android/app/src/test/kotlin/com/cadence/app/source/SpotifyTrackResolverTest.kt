@@ -100,9 +100,9 @@ class SpotifyTrackResolverTest {
     }
 
     @Test
-    fun `pickBestHit falls back to non-Song when no Song hits exist`() {
+    fun `pickBestHit falls back to non-Song-or-Video when no Song-or-Video hits exist`() {
         val hits = listOf(
-            hit("11111111111", "Close Title", "Close Artist", "Video"),
+            hit("11111111111", "Close Title", "Close Artist", "Playlist"),
             hit("22222222222", "Exact Title", "Exact Artist", "Album"),
         )
         val best = SpotifyTrackResolver.pickBestHit(hits, "Exact Title", "Exact Artist")

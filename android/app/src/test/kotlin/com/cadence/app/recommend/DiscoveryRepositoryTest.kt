@@ -151,7 +151,7 @@ class DiscoveryRepositoryTest {
                 hit("", "A"),
                 hit("seen", "A"),
                 hit("a1", "A"),
-                hit("v1", "A", type = "Video")
+                hit("v1", "A", type = "Playlist")
             )
         )
         val search: suspend (String) -> List<SearchHit> = { q -> results[q].orEmpty() }
@@ -276,7 +276,7 @@ class DiscoveryRepositoryTest {
         val results = mapOf(
             "A" to listOf(hit("a1", "A")),
             "A songs" to listOf(hit("a2", "A")),
-            "Rock music mix" to listOf(hit("g1", "G1"), hit("a1", "A"), hit("v1", "G", type = "Video")),
+            "Rock music mix" to listOf(hit("g1", "G1"), hit("a1", "A"), hit("v1", "G", type = "Playlist")),
             "Rock songs" to listOf(hit("g2", "G2"), hit("seen", "X"))
         )
         val queries = mutableListOf<String>()

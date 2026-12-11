@@ -411,7 +411,7 @@ class DiscoveryRepository(
             val hits = safeSearch(source.query)
             for (hit in hits) {
                 if ((perBucket[source.bucket] ?: 0) >= perBucketCap) break
-                if (hit.type != "Song") continue
+                if (hit.type !in setOf("Song", "Video")) continue
                 if (hit.id.isBlank()) continue
                 if (dislikedPredicate(hit.title, hit.artist)) continue  // NEW: filter disliked before dedupe
                 if (!seen.add(hit.id)) continue

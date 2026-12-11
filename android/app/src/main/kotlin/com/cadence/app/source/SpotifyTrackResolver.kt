@@ -66,8 +66,8 @@ class SpotifyTrackResolver(
             val normArtist = normalize(artist)
             val titleTokens = normTitle.split(" ").filter { it.isNotBlank() }.toSet()
 
-            // Prefer Song type hits; fall back to all hits if none are Song type
-            val candidates = hits.filter { it.type == "Song" }
+            // Prefer Song/Video type hits; fall back to all hits if none are Song/Video type
+            val candidates = hits.filter { it.type in setOf("Song", "Video") }
                 .takeIf { it.isNotEmpty() } ?: hits
 
             var bestHit: SearchHit? = null
