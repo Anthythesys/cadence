@@ -160,7 +160,9 @@ object UpdateChecker {
                 val info = app.updateRepository.check(force = force)
                 state = state.copy(
                     info = info,
-                    updateAvailable = info != null,
+                    updateAvailable = info?.let {
+                        UpdateVersion.isUpdateAvailable(it.tagName, app.updateRepository.installedVersion)
+                    } ?: false,
                     checking = false,
                     lastCheckedAtMs = System.currentTimeMillis(),
                     error = null
