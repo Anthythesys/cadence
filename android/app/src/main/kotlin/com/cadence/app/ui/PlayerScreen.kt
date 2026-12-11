@@ -51,6 +51,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -98,6 +99,7 @@ import com.cadence.app.CadenceApp
 import com.cadence.app.config.AppSettings
 import com.cadence.app.config.SettingsStore
 import com.cadence.app.playback.AudioOutputs
+import com.cadence.app.source.genre.GenreResolver
 import com.cadence.app.playback.CadencePlayerService
 import com.cadence.app.playback.PlaybackController
 import com.cadence.app.data.LrcParser
@@ -109,6 +111,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Full-screen player screen shown when showPlayer is true.
@@ -250,6 +253,7 @@ fun PlayerScreen(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     PlayerContent(
+                        app = app,
                         currentTitle = currentTitle,
                         currentArtist = currentArtist,
                         isPlaying = isPlaying,
@@ -307,6 +311,7 @@ fun PlayerScreen(
                 }
 
                 PlayerContent(
+                        app = app,
                     currentTitle = currentTitle,
                     currentArtist = currentArtist,
                     isPlaying = isPlaying,
@@ -360,8 +365,152 @@ private fun PositionSlider(
 }
 
 // Extracted content to avoid duplication between portrait/landscape
+
+/** Row showing the current genre (if known) with a "Set genre" action opening a dialog. */
+@Composable
+private fun GenreRow(
+    app: CadenceApp,
+    currentTitle: String?,
+    currentArtist: String?,
+    controller: PlaybackController?
+) {
+    val resolver = app.genreResolver
+    val scope = rememberCoroutineScope()
+    var currentGenre by remember { mutableStateOf<String?>(null) }
+    var showGenreDialog by remember { mutableStateOf(false) }
+
+    // Load genre when title/artist change (and when a local file becomes available)
+    val mediaUri = controller?.currentMediaUri
+    LaunchedEffect(currentTitle, currentArtist, mediaUri) {
+        if (currentTitle != null && currentArtist != null && currentTitle.isNotBlank() && currentArtist.isNotBlank()) {
+            // Only local content can be decoded by the on-device audio classifier.
+            val localFile = if (mediaUri?.scheme == "file") {
+                runCatching { mediaUri.path?.let { File(it) } }.getOrNull()
+            } else null
+            val guess = withContext(Dispatchers.IO) {
+                resolver.classify(currentTitle, currentArtist, localFile)
+            }
+            currentGenre = guess?.genre
+        } else {
+            currentGenre = null
+        }
+    }
+
+    // Only show if we have a title/artist
+    if (currentTitle != null && currentArtist != null && currentTitle.isNotBlank() && currentArtist.isNotBlank()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Current genre display
+            if (currentGenre != null) {
+                Text(
+                    text = "Genre: $currentGenre",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            } else {
+                Text(
+                    text = "Genre: Unknown",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Set genre button
+            TextButton(onClick = { showGenreDialog = true }) {
+                Text("Set genre")
+            }
+        }
+
+        // Genre picker dialog using the 16 preferred-genre choices from SettingsScreen
+        if (showGenreDialog) {
+            AlertDialog(
+                onDismissRequest = { showGenreDialog = false },
+                title = { Text("Set genre for \"$currentTitle\"") },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        // Clear genre option
+                        TextButton(
+                            onClick = {
+                                resolver.manual(currentTitle, currentArtist, "")
+                                currentGenre = null
+                                showGenreDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Clear genre", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.error)
+                        }
+                        androidx.compose.material3.Divider()
+
+                        // 16 preferred genre choices from SettingsScreen
+                        val preferredGenres = listOf(
+                            "Pop" to listOf("pop"),
+                            "Rock" to listOf("rock"),
+                            "Hip-Hop" to listOf("hip hop", "hiphop", "rap", "pop rap", "hip hop rap"),
+                            "R&B" to listOf("r&b", "rnb", "r n b", "contemporary r&b"),
+                            "Electronic" to listOf("electronic", "electro", "electronica", "edm"),
+                            "Dance" to listOf("dance", "dance pop", "club"),
+                            "Jazz" to listOf("jazz"),
+                            "Classical" to listOf("classical"),
+                            "Country" to listOf("country"),
+                            "Folk" to listOf("folk"),
+                            "Indie" to listOf("indie", "indie pop", "indie rock"),
+                            "Latin" to listOf("latin", "latin pop", "reggaeton"),
+                            "Metal" to listOf("metal", "heavy metal", "metalcore"),
+                            "Blues" to listOf("blues"),
+                            "Reggae" to listOf("reggae"),
+                            "Ambient/Chill" to listOf("ambient", "chill", "chillout", "lo-fi")
+                        )
+
+                        preferredGenres.forEach { (label, _) ->
+                            TextButton(
+                                onClick = {
+                                    resolver.manual(currentTitle, currentArtist, label)
+                                    currentGenre = label
+                                    showGenreDialog = false
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                                    if (currentGenre == label) {
+                                        Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showGenreDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+    }
+}
+
 @Composable
 private fun PlayerContent(
+    app: CadenceApp,
     currentTitle: String?,
     currentArtist: String?,
     isPlaying: Boolean?,
@@ -393,6 +542,14 @@ private fun PlayerContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+
+    // Genre row: shows current genre + Set genre action
+    GenreRow(
+        app = app,
+        currentTitle = currentTitle,
+        currentArtist = currentArtist,
+        controller = controller
+    )
 
     // Seek bar - isolated recomposition
     PositionSlider(controller = controller)

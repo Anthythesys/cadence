@@ -2,6 +2,7 @@ package com.cadence.app.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.mutableLongStateOf
@@ -32,6 +33,7 @@ class PlaybackController {
     private val _currentArtist = mutableStateOf<String?>(null)
     private val _currentArtworkUri = mutableStateOf<String?>(null)
     private val _currentMediaId = mutableStateOf<String?>(null)
+    private val _currentMediaUri = mutableStateOf<Uri?>(null)
     private val _currentPositionMs = mutableLongStateOf(0L)
     private val _durationMs = mutableLongStateOf(0L)
     private val _sleepTimerRemainingMs = mutableLongStateOf(0L)
@@ -46,6 +48,9 @@ class PlaybackController {
 
     /** Media id of the playing item, so the UI can key per-track state (e.g. likes). */
     val currentMediaId: String? get() = _currentMediaId.value
+
+    /** Local-content URI of the playing item, so the UI can derive a file for audio classification. */
+    val currentMediaUri: Uri? get() = _currentMediaUri.value
 
     val currentPositionMs: Long get() = _currentPositionMs.value
     val durationMs: Long get() = _durationMs.value
@@ -194,6 +199,7 @@ class PlaybackController {
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             _currentMediaId.value = mediaItem?.mediaId ?: controller?.currentMediaItem?.mediaId
+            _currentMediaUri.value = controller?.currentMediaItem?.localConfiguration?.uri
             controller?.let { syncFrom(it) }
         }
 
@@ -221,6 +227,7 @@ class PlaybackController {
     private fun syncFrom(c: MediaController) {
         val item = c.currentMediaItem
         _currentMediaId.value = item?.mediaId
+        _currentMediaUri.value = item?.localConfiguration?.uri
         if (item != null) {
             _currentTitle.value = item.mediaMetadata.title?.toString()
             _currentArtist.value = item.mediaMetadata.artist?.toString() ?: item.mediaMetadata.albumArtist?.toString()

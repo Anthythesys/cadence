@@ -13,12 +13,17 @@ import com.cadence.app.playback.CredentialRefresher
 import com.cadence.app.playback.QueueRepository
 import com.cadence.app.playback.ResilientStreamResolver
 import com.cadence.app.playback.StreamUrlCache
+import com.cadence.app.recommend.AudioGenreClassifier
 import com.cadence.app.recommend.DiscoveryRepository
 import com.cadence.app.recommend.ListeningHistory
 import com.cadence.app.recommend.RankerRunner
 import com.cadence.app.source.SpotifyTrackResolver
 import com.cadence.app.source.YouTubeMusicBackend
 import com.cadence.app.source.YouTubeSearch
+import com.cadence.app.source.genre.GenreCatalog
+import com.cadence.app.source.genre.GenreGuess
+import com.cadence.app.source.genre.GenreResolver
+import com.cadence.app.source.genre.ITunesGenreSource
 import com.cadence.app.source.spotify.SpotifyApi
 import com.cadence.app.update.UpdateChecker
 import com.cadence.app.update.UpdateRepository
@@ -120,4 +125,28 @@ class CadenceApp : Application(), ImageLoaderFactory {
     // In-app updates: polls the public GitHub releases API, no auth, degrades silently.
     val updateRepository: UpdateRepository by lazy { UpdateRepository(applicationContext) }
     val spotifyResolver: SpotifyTrackResolver by lazy { SpotifyTrackResolver(youtubeSearch::search) }
+
+    // --- Genre metadata (iTunes + local catalog + manual overrides) ---
+    val iTunesGenreSource: ITunesGenreSource by lazy { ITunesGenreSource() }
+    val genreCatalog: GenreCatalog by lazy { GenreCatalog(File(fileDir, "genre_catalog.json"), json) }
+    // On-device ONNX audio classifier; best-effort (null when assets/model unavailable).
+    val audioGenreClassifier: AudioGenreClassifier? by lazy {
+        try {
+            AudioGenreClassifier.fromAssets(this)
+        } catch (e: Exception) {
+            null
+        }
+    }
+    val genreResolver: GenreResolver by lazy {
+        GenreResolver.get(this).also { resolver ->
+            // Suspend hook: runs on Dispatchers.IO after iTunes lookup fails.
+            resolver.setAudioClassifierHook { _, _, file ->
+                file?.let { f ->
+                    audioGenreClassifier?.classify(f)?.let { (g, c) ->
+                        GenreGuess(g, "audio", c)
+                    }
+                }
+            }
+        }
+    }
 }
