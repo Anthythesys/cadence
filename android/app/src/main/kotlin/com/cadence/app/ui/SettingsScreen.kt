@@ -323,6 +323,12 @@ fun SettingsScreen(
                     max = 120
                 ) { persist(settings.copy(streamCacheTtlMinutes = it)) }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                SettingSwitchRow(
+                    label = "Volume normalization",
+                    subtitle = "ReplayGain-lite: normalize loudness to -14 LUFS",
+                    checked = settings.normalizeVolume
+                ) { persist(settings.copy(normalizeVolume = it)) }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 SettingQualityRow(selected = settings.audioQuality) {
                     persist(settings.copy(audioQuality = it))
                 }
