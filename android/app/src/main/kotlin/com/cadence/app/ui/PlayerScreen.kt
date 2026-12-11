@@ -390,6 +390,7 @@ private fun GenreRow(
             val guess = withContext(Dispatchers.IO) {
                 resolver.classify(currentTitle, currentArtist, localFile)
             }
+            android.util.Log.d("GenreLookup", "classify $currentTitle/$currentArtist -> ${guess?.genre} (${guess?.source})")
             currentGenre = guess?.genre
         } else {
             currentGenre = null

@@ -32,18 +32,22 @@ class ITunesGenreSource(
         val query = URLEncoder.encode("$title $artist", "UTF-8")
         val url = "https://itunes.apple.com/search?term=$query&entity=song&limit=5&country=US"
         val request = Request.Builder().url(url).get().build()
-        val response = client.newCall(request).execute().use { it }
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            // Read the body INSIDE use{} — reading it after the block throws
+            // "IllegalStateException: closed" because use{} has already closed it.
+            val body = response.body?.string() ?: return null
+            val result = json.decodeFromString<ITunesResponse>(body)
 
-        if (!response.isSuccessful) return null
-        val body = response.body?.string() ?: return null
-        val result = json.decodeFromString<ITunesResponse>(body)
-
-        val guess = pickBest(result.results, title, artist)
-        guess?.let { GenreGuess(it.primaryGenreName, "itunes", 0.8f) }
+            val guess = pickBest(result.results, title, artist)
+            android.util.Log.d("GenreLookup", "iTunes $title|$artist: ${result.results.size} results, best=${guess?.primaryGenreName}")
+            guess?.let { GenreGuess(it.primaryGenreName, "itunes", 0.8f) }
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
         // Swallow transport/parse/404/rate-limit; caller treats null as "no result"
+        android.util.Log.w("GenreLookup", "iTunes failed for $title|$artist: ${e::class.simpleName}: ${e.message}")
         null
     }
 
