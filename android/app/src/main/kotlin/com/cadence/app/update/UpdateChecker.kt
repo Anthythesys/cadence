@@ -111,6 +111,10 @@ object UpdateChecker {
             return
         }
         state = state.copy(installing = true, error = null)
+        // Mark this tag as prompted BEFORE the installer takes over: after the
+        // reinstall the app restarts with the same versionName and would otherwise
+        // offer the very release it just installed all over again.
+        dismiss()
         val started = app.updateRepository.launchInstall(file)
         state = if (started) {
             state.copy(installing = false)
@@ -177,8 +181,13 @@ object UpdateChecker {
         val newer = runCatching {
             UpdateVersion.isUpdateAvailable(pending.tagName, app.updateRepository.installedVersion)
         }.getOrDefault(false)
+        val seen = runCatching { app.updateRepository.promptedTag() }.getOrNull()
         if (newer && state.info?.tagName != pending.tagName) {
-            state = state.copy(info = pending, updateAvailable = true)
+            state = state.copy(
+                info = pending,
+                updateAvailable = true,
+                dismissedTag = seen ?: state.dismissedTag
+            )
         }
     }
 }
