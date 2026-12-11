@@ -388,7 +388,11 @@ class CadencePlayerService : MediaLibraryService() {
                     )
                 }
             }
+            // A disliked song is never queued automatically (it can still be played manually).
+            app.discoveryRepository.setDislikedPredicate(app.dislikedSongs::isDisliked)
+            val dislikes = app.dislikedSongs::isDisliked
             val playedDeduped = playedTracks.distinctBy { it.id }
+                .filterNot { dislikes(it.title, it.artist) }
 
             // Most frequent catalog genres + the user's preferred genre chips, capped
             // at 5. With no genres derived yet this is empty and sourcing stays artist-only.

@@ -91,8 +91,23 @@ class DiscoveryRepository(
     private val searchFn: suspend (String) -> List<SearchHit>,
     private val json: Json = Json { ignoreUnknownKeys = true },
     private val now: () -> Long = System::currentTimeMillis,
-    private val genreLookup: (title: String, artist: String) -> String? = { _, _ -> null }
+    private val genreLookup: (title: String, artist: String) -> String? = { _, _ -> null },
+    isDisliked: (title: String, artist: String) -> Boolean = { _, _ -> false }
 ) {
+
+    /**
+     * Predicate deciding whether a track is excluded from EVERY automated path
+     * (new-song sourcing, mixes, cached playlists). Call sites may set it once via
+     * [setDislikedPredicate]; a constructor value also works (e.g. pure tests).
+     * Volatile so a predicate installed on the main thread is visible to IO workers.
+     */
+    @Volatile
+    private var dislikedPredicate: (String, String) -> Boolean = isDisliked
+
+    /** Install/replace the disliked-track predicate (idempotent; call before discovery). */
+    fun setDislikedPredicate(predicate: (title: String, artist: String) -> Boolean) {
+        dislikedPredicate = predicate
+    }
 
     /** Convenience wiring for production: delegate to a [YouTubeSearch] instance. */
     constructor(
@@ -100,10 +115,14 @@ class DiscoveryRepository(
         search: YouTubeSearch,
         json: Json = Json { ignoreUnknownKeys = true },
         now: () -> Long = System::currentTimeMillis,
-        genreLookup: (title: String, artist: String) -> String? = { _, _ -> null }
-    ) : this(filesDir, search::search, json, now, genreLookup)
+        genreLookup: (title: String, artist: String) -> String? = { _, _ -> null },
+        isDisliked: (title: String, artist: String) -> Boolean = { _, _ -> false }
+    ) : this(filesDir, search::search, json, now, genreLookup, isDisliked)
 
     private val cacheFile = File(filesDir, "discovery_cache.json")
+
+    private fun isDislikedTrack(track: DiscoveryTrack): Boolean =
+        dislikedPredicate(track.title, track.artist)
 
     // --- Pure mix logic -------------------------------------------------------
 
@@ -129,24 +148,27 @@ class DiscoveryRepository(
     ): List<DiscoveryTrack> {
         if (count <= 0) return emptyList()
         val pct = newPercent.coerceIn(0, 100)
+        // Drop disliked tracks from both input lists (predicate already bound to repo)
+        val filteredNew = newTracks.filterNot { isDislikedTrack(it) }
+        val filteredPlayed = playedTracks.filterNot { isDislikedTrack(it) }
 
         var newCount = Math.round(count * pct / 100.0).toInt().coerceIn(0, count)
-        newCount = minOf(newCount, newTracks.size)
-        var playedCount = minOf(count - newCount, playedTracks.size)
+        newCount = minOf(newCount, filteredNew.size)
+        var playedCount = minOf(count - newCount, filteredPlayed.size)
 
         // Backfill from whichever side still has capacity.
         if (newCount + playedCount < count) {
-            newCount += minOf(count - newCount - playedCount, newTracks.size - newCount)
+            newCount += minOf(count - newCount - playedCount, filteredNew.size - newCount)
         }
         if (newCount + playedCount < count) {
-            playedCount += minOf(count - newCount - playedCount, playedTracks.size - playedCount)
+            playedCount += minOf(count - newCount - playedCount, filteredPlayed.size - playedCount)
         }
         if (newCount == 0 && playedCount == 0) return emptyList()
 
         val rng = Random(seed)
-        val poolNew = newTracks.shuffled(rng).take(newCount)
+        val poolNew = filteredNew.shuffled(rng).take(newCount)
             .map { it.copy(isNew = true) }.toMutableList()
-        val poolPlayed = playedTracks.shuffled(rng).take(playedCount)
+        val poolPlayed = filteredPlayed.shuffled(rng).take(playedCount)
             .map { it.copy(isNew = false) }.toMutableList()
 
         val result = ArrayList<DiscoveryTrack>(newCount + playedCount)
@@ -283,7 +305,7 @@ class DiscoveryRepository(
         val cache = loadCache()
         val epoch = weeklyEpoch(now())
         if (!force && cache.weeklyEpoch == epoch && cache.discoverWeekly.isNotEmpty()) {
-            return cache.discoverWeekly.take(limit)
+            return cache.discoverWeekly.take(limit).filterNot { isDislikedTrack(it) }
         }
 
         val percent = WEEKLY_NEW_PERCENT
@@ -311,7 +333,7 @@ class DiscoveryRepository(
             cache.dailyDay == day &&
             slot < cache.dailyMixes.size &&
             cache.dailyMixes[slot].isNotEmpty()
-        if (fresh) return cache.dailyMixes[slot].take(limit)
+        if (fresh) return cache.dailyMixes[slot].take(limit).filterNot { isDislikedTrack(it) }
 
         val base = if (cache.dailyDay == day) cache.dailyMixes.toMutableList() else mutableListOf()
         while (base.size <= slot) base.add(emptyList())
@@ -332,14 +354,15 @@ class DiscoveryRepository(
         seed: Long,
         topGenres: List<String>
     ): List<DiscoveryTrack> {
+        val playedPoolFiltered = playedPool.filterNot { isDislikedTrack(it) }
         val neededNew = Math.round(limit * percent / 100.0).toInt()
-        val exclude = playedPool.map { it.id }.toSet()
-        val topArtists = topArtistsFrom(playedPool)
+        val exclude = playedPoolFiltered.map { it.id }.toSet()
+        val topArtists = topArtistsFrom(playedPoolFiltered)
         // A genre carried on the pool tracks is a valid fallback when the call site
         // has not yet derived genres from the catalogue/settings.
-        val genres = topGenres.ifEmpty { topGenresFromTracks(playedPool) }
+        val genres = topGenres.ifEmpty { topGenresFromTracks(playedPoolFiltered) }
         val newTracks = newFromTopArtists(topArtists, exclude, maxOf(neededNew, limit), genres)
-        return mix(newTracks, playedPool, percent, limit, seed)
+        return mix(newTracks, playedPoolFiltered, percent, limit, seed)
     }
 
     /**
@@ -390,6 +413,7 @@ class DiscoveryRepository(
                 if ((perBucket[source.bucket] ?: 0) >= perBucketCap) break
                 if (hit.type != "Song") continue
                 if (hit.id.isBlank()) continue
+                if (dislikedPredicate(hit.title, hit.artist)) continue  // NEW: filter disliked before dedupe
                 if (!seen.add(hit.id)) continue
 
                 val artist = hit.artist.ifBlank { source.bucket.removePrefix("genre:") }

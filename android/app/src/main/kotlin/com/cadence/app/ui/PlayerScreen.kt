@@ -136,14 +136,22 @@ fun PlayerScreen(
     val isPlaying = controller?.isPlaying
     val connected = controller?.connected
 
-    // --- Like state: persisted, keyed by the media id of what is playing ---
+    // --- Like / dislike state: persisted, keyed by media id and title|artist ---
     var isLiked by remember { mutableStateOf(false) }
-    LaunchedEffect(currentMediaId) {
+    var disliked by remember { mutableStateOf(false) }
+    LaunchedEffect(currentMediaId, currentTitle, currentArtist) {
         val id = currentMediaId
         isLiked = if (id == null) {
             false
         } else {
             withContext(Dispatchers.IO) { app.likedSongs.isLiked(id) }
+        }
+        val title = currentTitle
+        val artist = currentArtist
+        disliked = if (title.isNullOrBlank() || artist.isNullOrBlank()) {
+            false
+        } else {
+            withContext(Dispatchers.IO) { app.dislikedSongs.isDisliked(title, artist) }
         }
     }
     val onToggleLike: () -> Unit = {
@@ -158,6 +166,33 @@ fun PlayerScreen(
                 )
                 // Write state on Main thread
                 withContext(Dispatchers.Main) { isLiked = nowLiked }
+            }
+        }
+    }
+    // Dislike: flips the persisted dislike state; disliking also clears any like.
+    val onToggleDislike: () -> Unit = {
+        val title = currentTitle
+        val artist = currentArtist
+        if (!title.isNullOrBlank() && !artist.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                val nowDisliked = if (disliked) {
+                    app.dislikedSongs.remove(title, artist)
+                    false
+                } else {
+                    app.dislikedSongs.add(title, artist, id = currentMediaId)
+                    true
+                }
+                // Disliking a liked song clears its like state — only when it is
+                // actually liked, so the flip-toggle is not double-applied.
+                if (nowDisliked) {
+                    val id = currentMediaId
+                    if (id != null && app.likedSongs.isLiked(id)) {
+                        app.likedSongs.toggle(id, title, artist)
+                        withContext(Dispatchers.Main) { isLiked = false }
+                    }
+                }
+                // Write state on Main thread
+                withContext(Dispatchers.Main) { disliked = nowDisliked }
             }
         }
     }
@@ -259,6 +294,8 @@ fun PlayerScreen(
                         isPlaying = isPlaying,
                         controller = controller,
                         isLiked = isLiked,
+                        disliked = disliked,
+                        onToggleDislike = onToggleDislike,
                         onToggleLike = onToggleLike,
                         showLyrics = showLyrics,
                         lyricsLoading = lyricsLoading,
@@ -317,6 +354,8 @@ fun PlayerScreen(
                     isPlaying = isPlaying,
                     controller = controller,
                     isLiked = isLiked,
+                    disliked = disliked,
+                    onToggleDislike = onToggleDislike,
                     onToggleLike = onToggleLike,
                     showLyrics = showLyrics,
                     lyricsLoading = lyricsLoading,
@@ -518,6 +557,8 @@ private fun PlayerContent(
     controller: PlaybackController?,
     isLiked: Boolean,
     onToggleLike: () -> Unit,
+    disliked: Boolean,
+    onToggleDislike: () -> Unit,
     showLyrics: Boolean,
     lyricsLoading: Boolean,
     lyricsResult: LyricsResult?,
@@ -567,6 +608,18 @@ private fun PlayerContent(
                 imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                 contentDescription = if (isLiked) "Unlike" else "Like",
                 tint = if (isLiked) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+        }
+        // Dislike button — next to the heart, tinted when active.
+        IconButton(onClick = onToggleDislike, modifier = Modifier.size(40.dp)) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = if (disliked) "Undo dislike" else "Dislike",
+                tint = if (disliked) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant

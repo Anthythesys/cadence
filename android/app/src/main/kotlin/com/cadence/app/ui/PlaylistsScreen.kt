@@ -232,6 +232,9 @@ fun PlaylistsScreen(
                 val preferredGenres = SettingsStore.load(
                     context.getSharedPreferences("com.cadence.app.prefs", Context.MODE_PRIVATE)
                 ).preferredGenres
+                // Set the disliked predicate once per discovery loading cycle (idempotent)
+                val isDisliked: (String, String) -> Boolean = app.dislikedSongs::isDisliked
+                app.discoveryRepository.setDislikedPredicate(app.dislikedSongs::isDisliked)
                 val topGenres = runCatching { topGenresFrom(app.genreCatalog.entries(), preferredGenres) }
                     .getOrDefault(preferredGenres.take(5))
                 val genreOf: (String, String) -> String? = { title, artist ->

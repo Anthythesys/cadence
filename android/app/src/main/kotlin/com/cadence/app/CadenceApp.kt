@@ -3,6 +3,7 @@ package com.cadence.app
 import android.app.Application
 import android.os.Environment
 import com.cadence.app.config.SettingsStore
+import com.cadence.app.data.DislikedSongsRepository
 import com.cadence.app.data.DownloadRepository
 import com.cadence.app.data.LikedSongsRepository
 import com.cadence.app.data.LyricsRepository
@@ -160,6 +161,7 @@ class CadenceApp : Application(), ImageLoaderFactory {
     }
     val lyricsRepository: LyricsRepository by lazy { LyricsRepository() }
     val likedSongs: LikedSongsRepository by lazy { LikedSongsRepository(File(fileDir, "liked_songs.json"), json) }
+    val dislikedSongs: DislikedSongsRepository by lazy { DislikedSongsRepository(File(fileDir, "disliked_songs.json"), json) }
     val thumbnailCache: ThumbnailCache by lazy { ThumbnailCache(File(fileDir, "thumbnail_cache.json"), json) }
     val rankerRunner: RankerRunner by lazy {
         // NOTE: model may not exist in debug builds; wrap in try/catch

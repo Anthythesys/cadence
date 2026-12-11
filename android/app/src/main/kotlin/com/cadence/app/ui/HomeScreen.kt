@@ -451,7 +451,9 @@ fun HomeScreen(
                         )
                     }
                 }
+                val dislikes = app.dislikedSongs::isDisliked
                 (historyTracks + playlistTracks).distinctBy { it.id }
+                    .filterNot { dislikes(it.title, it.artist) }
             }
 
             // topArtists: from history entries + playlist songs, counted by artist (blank ignored), most-played first, top 8
@@ -485,6 +487,10 @@ fun HomeScreen(
                 historyIds + playlistIds + queuedIds
             }
 
+            // Set the disliked predicate once per discovery loading cycle (idempotent)
+            val isDisliked: (String, String) -> Boolean = app.dislikedSongs::isDisliked
+            app.discoveryRepository.setDislikedPredicate(app.dislikedSongs::isDisliked)
+
             // Launch discovery calls in parallel with runCatching each
             val discoverWeeklyDeferred = async(Dispatchers.IO) {
                 runCatching { app.discoveryRepository.discoverWeekly(playedPool, topGenres = topGenres) }
@@ -508,7 +514,7 @@ fun HomeScreen(
             }
             val newReleasesDeferred = async(Dispatchers.IO) {
                 runCatching { app.discoveryRepository.newReleases(topArtists, knownIds, 10, topGenres) }
-                    .onSuccess { list -> newReleasesList = list.map { it.toEntry() } }
+                    .onSuccess { list -> newReleasesList = list.map { it.toEntry() }.filterNot { isDisliked(it.title ?: "", it.artist ?: "") } }
                     .onFailure { _ -> newReleasesList = emptyList() }
             }
 
@@ -540,7 +546,7 @@ fun HomeScreen(
             val mixed = withContext(Dispatchers.Default) {
                 app.discoveryRepository.mix(newTracks, playedTracks, newPercent = 40, count = 6, seed = seed)
             }
-            recommendedTracks = mixed.map { it.toEntry() }
+            recommendedTracks = mixed.map { it.toEntry() }.filterNot { isDisliked(it.title ?: "", it.artist ?: "") }
             recommendedEntries = recommendedTracks
 
             discoveryLoading = false
