@@ -32,6 +32,10 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -41,7 +45,15 @@ class CadenceApp : Application(), ImageLoaderFactory {
     companion object {
         @Volatile private var instance: CadenceApp? = null
         fun getInstance(ctx: android.content.Context): CadenceApp? = ctx.applicationContext as? CadenceApp
+
+        /** Skip background backfill once the local genre catalog has this many entries. */
+        const val GENRE_CATALOG_BACKFILL_MIN_ENTRIES = 10
+        /** Recent history + playlist songs handed to one rate-limited backfill pass. */
+        const val GENRE_BACKFILL_ITEM_LIMIT = 30
     }
+
+    /** Background-only scope for best-effort startup metadata work. */
+    private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -50,6 +62,32 @@ class CadenceApp : Application(), ImageLoaderFactory {
         // until a newer release is actually found (see update/UpdateChecker).
         updateRepository
         UpdateChecker.checkOnStartup(this)
+        startGenreCatalogBackfill()
+    }
+
+    /**
+     * Seed the genre catalogue from recent history + playlist songs on a background
+     * thread. Only runs when the catalog is still sparse; [GenreResolver.backfill]
+     * rate-limits its own iTunes lookups. Best-effort: failures are swallowed and
+     * neither startup nor playback ever waits for this job.
+     */
+    private fun startGenreCatalogBackfill() {
+        startupScope.launch {
+            runCatching {
+                if (genreCatalog.entries().size >= GENRE_CATALOG_BACKFILL_MIN_ENTRIES) return@runCatching
+                val recent = runCatching { history.recentEntries(20) }.getOrDefault(emptyList())
+                    .map { (it.title.orEmpty()) to (it.artist.orEmpty()) }
+                val playlistSongs = runCatching { playlistRepository.load() }
+                    .getOrDefault(emptyList())
+                    .flatMap { it.songs }
+                    .map { it.title to it.artist }
+                val items = (recent + playlistSongs)
+                    .filter { (title, artist) -> title.isNotBlank() && artist.isNotBlank() }
+                    .distinct()
+                    .take(GENRE_BACKFILL_ITEM_LIMIT)
+                if (items.isNotEmpty()) genreResolver.backfill(items, maxPerMinute = 20)
+            }
+        }
     }
 
     override fun newImageLoader(): ImageLoader {
@@ -99,7 +137,17 @@ class CadenceApp : Application(), ImageLoaderFactory {
         }
     }
     val youtubeSearch: YouTubeSearch by lazy { YouTubeSearch() }
-    val discoveryRepository: DiscoveryRepository by lazy { DiscoveryRepository(fileDir, youtubeSearch) }
+    val discoveryRepository: DiscoveryRepository by lazy {
+        DiscoveryRepository(
+            filesDir = fileDir,
+            search = youtubeSearch,
+            // Artist-sourced hits can inherit a known local genre; genre-sourced
+            // hits are tagged with their query genre by the repository itself.
+            genreLookup = { title, artist ->
+                runCatching { genreCatalog.get(title, artist)?.genre }.getOrNull()
+            }
+        )
+    }
     val playlistRepository: PlaylistRepository by lazy {
         val dir = File(fileDir, "playlists").apply { mkdirs() }
         PlaylistRepository(dir, json)

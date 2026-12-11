@@ -11,6 +11,9 @@ import kotlinx.serialization.Serializable
  * @param artist       Best-effort artist name.
  * @param thumbnailUrl Best-effort thumbnail URL, or null when absent.
  * @param isNew        True when the track came from the "new" side of a mix, false for played.
+ * @param genre        Best-effort genre (local catalogue or genre-sourced query tag).
+ *                     Null when no genre is known; defaulted so older cache entries and
+ *                     callers that only know id/title/artist keep working unchanged.
  */
 @Serializable
 data class DiscoveryTrack(
@@ -18,7 +21,8 @@ data class DiscoveryTrack(
     val title: String,
     val artist: String,
     val thumbnailUrl: String?,
-    val isNew: Boolean
+    val isNew: Boolean,
+    val genre: String? = null
 ) {
     /**
      * Map to a [ListeningHistory.Entry] so the existing mix-tile rendering path works

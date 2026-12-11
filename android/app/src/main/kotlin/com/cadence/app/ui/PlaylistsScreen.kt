@@ -86,6 +86,7 @@ import com.cadence.app.playback.QueuedSong
 import com.cadence.app.recommend.DiscoveryRepository
 import com.cadence.app.recommend.DiscoveryTrack
 import com.cadence.app.recommend.ListeningHistory
+import com.cadence.app.recommend.topGenresFrom
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -226,6 +227,17 @@ fun PlaylistsScreen(
     LaunchedEffect(Unit) {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
+                // Genre seeds from the local catalogue + saved genre chips. Failures
+                // degrade to the artist-only discovery path (no crash, no empty mixes).
+                val preferredGenres = SettingsStore.load(
+                    context.getSharedPreferences("com.cadence.app.prefs", Context.MODE_PRIVATE)
+                ).preferredGenres
+                val topGenres = runCatching { topGenresFrom(app.genreCatalog.entries(), preferredGenres) }
+                    .getOrDefault(preferredGenres.take(5))
+                val genreOf: (String, String) -> String? = { title, artist ->
+                    runCatching { app.genreCatalog.get(title, artist)?.genre }.getOrNull()
+                }
+
                 val playedPool = runCatching {
                     val historyEntries = app.history.recentEntries(200).distinctBy { it.trackId }
                     val playlistSongs = app.playlistRepository.load().flatMap { it.songs }
@@ -237,7 +249,8 @@ fun PlaylistsScreen(
                                 title = entry.title ?: "",
                                 artist = entry.artist ?: "",
                                 thumbnailUrl = entry.thumbnailUrl,
-                                isNew = false
+                                isNew = false,
+                                genre = genreOf(entry.title ?: "", entry.artist ?: "")
                             )
                         }
                     }
@@ -248,24 +261,25 @@ fun PlaylistsScreen(
                                 title = ps.title,
                                 artist = ps.artist,
                                 thumbnailUrl = ps.thumbnailUrl,
-                                isNew = false
+                                isNew = false,
+                                genre = genreOf(ps.title, ps.artist)
                             )
                         }
                     }
                     pool.distinctBy { it.id }
                 }.getOrDefault(emptyList())
 
-                val discoverWeekly = runCatching { app.discoveryRepository.discoverWeekly(playedPool, limit = 10, force = false) }
-                    .getOrDefault(emptyList())
-                    .map { it.toEntry() }
+                val discoverWeekly = runCatching {
+                    app.discoveryRepository.discoverWeekly(playedPool, limit = 10, force = false, topGenres = topGenres)
+                }.getOrDefault(emptyList()).map { it.toEntry() }
 
-                val dailyMix1 = runCatching { app.discoveryRepository.dailyMix(0, playedPool, limit = 10, force = false) }
-                    .getOrDefault(emptyList())
-                    .map { it.toEntry() }
+                val dailyMix1 = runCatching {
+                    app.discoveryRepository.dailyMix(0, playedPool, limit = 10, force = false, topGenres = topGenres)
+                }.getOrDefault(emptyList()).map { it.toEntry() }
 
-                val dailyMix2 = runCatching { app.discoveryRepository.dailyMix(1, playedPool, limit = 10, force = false) }
-                    .getOrDefault(emptyList())
-                    .map { it.toEntry() }
+                val dailyMix2 = runCatching {
+                    app.discoveryRepository.dailyMix(1, playedPool, limit = 10, force = false, topGenres = topGenres)
+                }.getOrDefault(emptyList()).map { it.toEntry() }
 
                 Triple(discoverWeekly, dailyMix1, dailyMix2)
             }

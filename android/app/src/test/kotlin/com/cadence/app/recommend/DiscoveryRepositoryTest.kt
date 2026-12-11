@@ -1,7 +1,9 @@
 package com.cadence.app.recommend
 
 import com.cadence.app.source.SearchHit
+import com.cadence.app.source.genre.CatalogEntry
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import org.junit.Test
 import java.io.File
@@ -263,5 +265,125 @@ class DiscoveryRepositoryTest {
         assertEquals("http://thumb", e.thumbnailUrl)
         assertEquals(0L, e.completedMs)
         assertEquals(0L, e.timestamp)
+    }
+
+    // --- genre-aware sourcing -------------------------------------------------
+
+    @Test
+    fun `newFromTopArtists also searches genres tags hits dedupes and stays bounded`() = runBlocking {
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+        val results = mapOf(
+            "A" to listOf(hit("a1", "A")),
+            "A songs" to listOf(hit("a2", "A")),
+            "Rock music mix" to listOf(hit("g1", "G1"), hit("a1", "A"), hit("v1", "G", type = "Video")),
+            "Rock songs" to listOf(hit("g2", "G2"), hit("seen", "X"))
+        )
+        val queries = mutableListOf<String>()
+        val search: suspend (String) -> List<SearchHit> = { q -> queries += q; results[q].orEmpty() }
+        val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true })
+
+        val out = repo.newFromTopArtists(listOf("A"), setOf("seen"), 10, listOf("Rock"))
+
+        // Genre-query hits lead, artist hits are interleaved, no duplicates/excluded ids.
+        assertEquals(listOf("g1", "a1", "g2", "a2"), out.map { it.id })
+        assertEquals(listOf<String?>("Rock", null, "Rock", null), out.map { it.genre })
+        assertTrue(out.all { it.isNew })
+        assertTrue(queries.contains("Rock music mix"))
+        assertTrue(queries.contains("Rock songs"))
+        assertTrue(queries.size <= 10, "too many queries: $queries")
+    }
+
+    @Test
+    fun `newFromTopArtists ranks local-catalog genre matches first`() = runBlocking {
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+        val results = mapOf(
+            "A" to listOf(hit("a1", "A"), hit("a2", "A")),
+            "Rock music mix" to listOf(hit("g1", "G1")),
+            "Rock songs" to listOf(hit("g2", "G2"))
+        )
+        val search: suspend (String) -> List<SearchHit> = { q -> results[q].orEmpty() }
+        val repo = DiscoveryRepository(
+            tmpDir, search, Json { ignoreUnknownKeys = true },
+            genreLookup = { title, _ -> if (title == "T-a2") "Rock" else null }
+        )
+
+        val out = repo.newFromTopArtists(listOf("A"), emptySet(), 10, listOf("Rock"))
+
+        assertEquals("a2", out.first().id)
+        assertEquals("Rock", out.first().genre) // artist hit inherits the cached genre
+        assertEquals(4, out.size)
+    }
+
+    @Test
+    fun `newReleases interleaves genre and artist buckets and tags genre hits`() = runBlocking {
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+        val results = mapOf(
+            "A" to listOf(hit("a1", "A")),
+            "A songs" to listOf(hit("a2", "A")),
+            "Rock music mix" to listOf(hit("g1", "G1")),
+            "Rock songs" to listOf(hit("g2", "G2"))
+        )
+        val search: suspend (String) -> List<SearchHit> = { q -> results[q].orEmpty() }
+        val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true })
+
+        val out = repo.newReleases(listOf("A"), emptySet(), limit = 4, topGenres = listOf("Rock"))
+
+        assertEquals(listOf("g1", "a1", "g2", "a2"), out.map { it.id })
+        assertEquals("Rock", out[0].genre)
+        assertEquals(null, out[1].genre)
+    }
+
+    // --- genre-diversified mixing --------------------------------------------
+
+    @Test
+    fun `mix avoids adjacent same-genre tracks while keeping ratio and determinism`() {
+        val newTracks = (1..6).map { i ->
+            track("n$i", "N$i", true).copy(genre = if (i % 2 == 0) "Jazz" else "Rock")
+        }
+        val playedTracks = (1..6).map { i ->
+            track("p$i", "P$i", false).copy(genre = if (i % 2 == 0) "Rock" else "Jazz")
+        }
+        val repo = repo()
+
+        val mixed = repo.mix(newTracks, playedTracks, newPercent = 50, count = 8, seed = 9L)
+
+        assertEquals(8, mixed.size)
+        assertEquals(4, newCount(mixed))
+        assertEquals(4, playedCount(mixed))
+        for (i in 1 until mixed.size) {
+            assertFalse(
+                mixed[i].genre == mixed[i - 1].genre,
+                "adjacent same genre at $i: ${mixed.map { it.genre }}"
+            )
+        }
+        assertEquals(mixed, repo.mix(newTracks, playedTracks, 50, 8, seed = 9L))
+    }
+
+    @Test
+    fun `topGenresFrom counts catalog genres then appends deduplicated preferences`() {
+        val entries = mapOf(
+            "k1" to CatalogEntry("Rock", "itunes", 1f, 0L),
+            "k2" to CatalogEntry(" rock ", "audio", 1f, 0L),
+            "k3" to CatalogEntry("Jazz", "itunes", 1f, 0L),
+            "k4" to CatalogEntry("Pop", "manual", 1f, 0L)
+        )
+        assertEquals(
+            listOf("Rock", "Jazz", "Pop", "blues"), // preferred genres keep the user's spelling
+            topGenresFrom(entries, listOf("blues", "JAZZ", " Rock "), limit = 5)
+        )
+        assertEquals(listOf("Rock"), topGenresFrom(entries, listOf("Blues"), limit = 1))
+    }
+
+    @Test
+    fun `DiscoveryTrack genre defaults to null so older cache entries remain readable`() {
+        val old = Json { ignoreUnknownKeys = true }.decodeFromString<DiscoveryTrack>(
+            """{"id":"x","title":"T","artist":"A","thumbnailUrl":null,"isNew":true}"""
+        )
+        assertEquals(null, old.genre)
+        assertEquals("x", old.id)
+        assertEquals(null, DiscoveryTrack("id", "T", "A", null, true).genre)
     }
 }

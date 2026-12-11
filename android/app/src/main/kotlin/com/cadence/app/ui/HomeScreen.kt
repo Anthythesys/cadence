@@ -66,6 +66,7 @@ import com.cadence.app.recommend.DiscoveryRepository
 import com.cadence.app.recommend.DiscoveryTrack
 import com.cadence.app.recommend.ListeningHistory
 import com.cadence.app.recommend.MetadataRecommender
+import com.cadence.app.recommend.topGenresFrom
 import com.cadence.app.playback.QueuedSong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -204,6 +205,14 @@ fun HomeScreen(
         val savedSettings = SettingsStore.load(prefs)
         val preferredArtists = savedSettings.preferredArtists
         val preferredGenres = savedSettings.preferredGenres
+
+        // Genre seeds for new-song sourcing: most frequent local-catalog genres first,
+        // then the user's saved genre chips. A failed/empty catalog read simply leaves
+        // the artist-only fallback in place.
+        val topGenres = withContext(Dispatchers.IO) {
+            runCatching { topGenresFrom(app.genreCatalog.entries(), preferredGenres) }
+                .getOrDefault(preferredGenres.take(5))
+        }
 
         val ranker = app.rankerRunner
         val candidatePoolResult = withContext(Dispatchers.Default) {
@@ -414,15 +423,20 @@ fun HomeScreen(
         // ── Discovery data loading ──────────────────────────────────────
         discoveryLoading = true
         coroutineScope {
+            // Local catalogue lookup only — no network, best-effort per track.
+            val genreOf: (String, String) -> String? = { title, artist ->
+                runCatching { app.genreCatalog.get(title, artist)?.genre }.getOrNull()
+            }
             // Compute topArtists, playedPool, knownIds from history + playlists
-            val playedPool = withContext(Dispatchers.Default) {
+            val playedPool = withContext(Dispatchers.IO) {
                 val historyTracks = historyEntries.map { entry ->
                     DiscoveryTrack(
                         id = entry.trackId,
                         title = entry.title ?: "Unknown",
                         artist = entry.artist ?: "Unknown Artist",
                         thumbnailUrl = entry.thumbnailUrl,
-                        isNew = false
+                        isNew = false,
+                        genre = genreOf(entry.title ?: "", entry.artist ?: "")
                     )
                 }
                 val playlistTracks = playlists.flatMap { playlist ->
@@ -432,7 +446,8 @@ fun HomeScreen(
                             title = song.title,
                             artist = song.artist,
                             thumbnailUrl = song.thumbnailUrl,
-                            isNew = false
+                            isNew = false,
+                            genre = genreOf(song.title, song.artist)
                         )
                     }
                 }
@@ -472,26 +487,27 @@ fun HomeScreen(
 
             // Launch discovery calls in parallel with runCatching each
             val discoverWeeklyDeferred = async(Dispatchers.IO) {
-                runCatching { app.discoveryRepository.discoverWeekly(playedPool) }
+                runCatching { app.discoveryRepository.discoverWeekly(playedPool, topGenres = topGenres) }
                     .onSuccess { list -> discoverWeeklyList = list.map { it.toEntry() } }
                     .onFailure { _ -> discoverWeeklyList = emptyList() }
             }
             val dailyMix1Deferred = async(Dispatchers.IO) {
-                runCatching { app.discoveryRepository.dailyMix(0, playedPool) }
+                runCatching { app.discoveryRepository.dailyMix(0, playedPool, topGenres = topGenres) }
                     .onSuccess { list -> dailyMix1List = list.map { it.toEntry() } }
                     .onFailure { _ -> dailyMix1List = emptyList() }
             }
             val dailyMix2Deferred = async(Dispatchers.IO) {
-                runCatching { app.discoveryRepository.dailyMix(1, playedPool) }
+                runCatching { app.discoveryRepository.dailyMix(1, playedPool, topGenres = topGenres) }
                     .onSuccess { list -> dailyMix2List = list.map { it.toEntry() } }
                     .onFailure { _ -> dailyMix2List = emptyList() }
             }
             val recommendedNewDeferred = async(Dispatchers.IO) {
-                runCatching { app.discoveryRepository.newFromTopArtists(topArtists, knownIds, 6) }
-                    .getOrDefault(emptyList())
+                runCatching {
+                    app.discoveryRepository.newFromTopArtists(topArtists, knownIds, 6, topGenres)
+                }.getOrDefault(emptyList())
             }
             val newReleasesDeferred = async(Dispatchers.IO) {
-                runCatching { app.discoveryRepository.newReleases(topArtists, knownIds, 10) }
+                runCatching { app.discoveryRepository.newReleases(topArtists, knownIds, 10, topGenres) }
                     .onSuccess { list -> newReleasesList = list.map { it.toEntry() } }
                     .onFailure { _ -> newReleasesList = emptyList() }
             }
@@ -507,14 +523,15 @@ fun HomeScreen(
             // 60/40 mix for Recommended for You: newTracks = recommendedNew (isNew=true),
             // playedTracks = existing model-driven picks mapped to DiscoveryTrack
             val recommendedNew = recommendedNewDeferred.await()
-            val playedTracks = withContext(Dispatchers.Default) {
+            val playedTracks = withContext(Dispatchers.IO) {
                 recommendedTracks.map { entry ->
                     DiscoveryTrack(
                         id = entry.trackId,
                         title = entry.title ?: "Unknown",
                         artist = entry.artist ?: "Unknown Artist",
                         thumbnailUrl = entry.thumbnailUrl,
-                        isNew = false
+                        isNew = false,
+                        genre = genreOf(entry.title ?: "", entry.artist ?: "")
                     )
                 }
             }

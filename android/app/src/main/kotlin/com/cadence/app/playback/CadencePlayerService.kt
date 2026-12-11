@@ -34,6 +34,7 @@ import com.cadence.app.CadenceApp
 import com.cadence.app.config.AppSettings
 import com.cadence.app.config.SettingsStore
 import com.cadence.app.recommend.DiscoveryTrack
+import com.cadence.app.recommend.topGenresFrom
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.pow
 import kotlinx.coroutines.Dispatchers
@@ -355,6 +356,13 @@ class CadencePlayerService : MediaLibraryService() {
             val recentEntries = app.history?.recentEntries(50) ?: emptyList()
             val playlistSongs = app.playlistRepository?.load() ?: emptyList()
 
+            val genreOf: (String, String) -> String? = { title, artist ->
+                try {
+                    app.genreCatalog.get(title, artist)?.genre
+                } catch (e: Exception) {
+                    null // a best-effort cache read must never break auto-queue
+                }
+            }
             val playedTracks = mutableListOf<DiscoveryTrack>()
             for (entry in recentEntries) {
                 if (entry.trackId.isBlank() || liveIds.contains(entry.trackId)) continue
@@ -363,7 +371,8 @@ class CadencePlayerService : MediaLibraryService() {
                     title = entry.title ?: "",
                     artist = entry.artist ?: "",
                     thumbnailUrl = entry.thumbnailUrl,
-                    isNew = false
+                    isNew = false,
+                    genre = genreOf(entry.title ?: "", entry.artist ?: "")
                 )
             }
             for (playlist in playlistSongs) {
@@ -374,11 +383,20 @@ class CadencePlayerService : MediaLibraryService() {
                         title = ps.title,
                         artist = ps.artist,
                         thumbnailUrl = ps.thumbnailUrl,
-                        isNew = false
+                        isNew = false,
+                        genre = genreOf(ps.title, ps.artist)
                     )
                 }
             }
             val playedDeduped = playedTracks.distinctBy { it.id }
+
+            // Most frequent catalog genres + the user's preferred genre chips, capped
+            // at 5. With no genres derived yet this is empty and sourcing stays artist-only.
+            val topGenres = try {
+                topGenresFrom(app.genreCatalog.entries(), settings?.preferredGenres.orEmpty())
+            } catch (e: Exception) {
+                settings?.preferredGenres.orEmpty().take(5)
+            }
 
             // Top ~8 artists by frequency in playedTracks (same pool used for new tracks).
             val topArtists = playedDeduped.asSequence()
@@ -392,9 +410,9 @@ class CadencePlayerService : MediaLibraryService() {
                 .take(8)
                 .toList()
 
-            // Fetch new tracks from top artists, excluding live + played ids.
+            // Fetch new tracks from top artists AND top genres, excluding live + played ids.
             val excludeIds = liveIds + playedDeduped.map { it.id }.toSet()
-            val newTracks = app.discoveryRepository.newFromTopArtists(topArtists, excludeIds, needed)
+            val newTracks = app.discoveryRepository.newFromTopArtists(topArtists, excludeIds, needed, topGenres)
 
             // Mix 25% new / 75% played, seeded per day for stability.
             val seed = System.currentTimeMillis() / 86_400_000L // daily epoch
