@@ -3,6 +3,7 @@ package com.cadence.app
 import android.app.Application
 import android.os.Environment
 import com.cadence.app.config.SettingsStore
+import com.cadence.app.data.CrashLogRepository
 import com.cadence.app.data.DislikedSongsRepository
 import com.cadence.app.data.DownloadRepository
 import com.cadence.app.data.LikedSongsRepository
@@ -11,6 +12,7 @@ import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.data.SearchHistoryRepository
 import com.cadence.app.data.ThumbnailCache
 import com.cadence.app.playback.ClientFailureStore
+import com.cadence.app.playback.CrashHandler
 import com.cadence.app.playback.CredentialRefresher
 import com.cadence.app.playback.QueueRepository
 import com.cadence.app.playback.ResilientStreamResolver
@@ -60,6 +62,8 @@ class CadenceApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // Install crash logging first so any startup failure is captured locally.
+        CrashHandler.install(crashLog)
         // Silent update check: throttled to one GitHub call every 6h, nothing on screen
         // until a newer release is actually found (see update/UpdateChecker).
         updateRepository
@@ -164,6 +168,8 @@ class CadenceApp : Application(), ImageLoaderFactory {
     val likedSongs: LikedSongsRepository by lazy { LikedSongsRepository(File(fileDir, "liked_songs.json"), json) }
     val dislikedSongs: DislikedSongsRepository by lazy { DislikedSongsRepository(File(fileDir, "disliked_songs.json"), json) }
     val searchHistory: SearchHistoryRepository by lazy { SearchHistoryRepository(File(fileDir, "search_history.json"), json) }
+    /** Dependency-free, local-only crash log surfaced in Settings → Diagnostics. */
+    val crashLog: CrashLogRepository by lazy { CrashLogRepository(File(fileDir, "crash_log.txt")) }
     val thumbnailCache: ThumbnailCache by lazy { ThumbnailCache(File(fileDir, "thumbnail_cache.json"), json) }
     val rankerRunner: RankerRunner by lazy {
         // NOTE: model may not exist in debug builds; wrap in try/catch

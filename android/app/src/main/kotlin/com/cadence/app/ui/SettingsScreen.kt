@@ -21,13 +21,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -168,6 +171,8 @@ fun SettingsScreen(
     var themeMode by remember { mutableStateOf(SettingsStore.load(prefs).themeMode) }
     var isSyncing by remember { mutableStateOf(false) }
     var lastSyncSummary by remember { mutableStateOf<String?>(null) }
+    var showCrashLogs by remember { mutableStateOf(false) }
+    var crashLogText by remember { mutableStateOf("") }
 
     // Refresh Spotify fields when returning from OAuth flow (lifecycle ON_RESUME)
     val activity = (LocalContext.current as? ComponentActivity)
@@ -587,6 +592,39 @@ fun SettingsScreen(
         }
 
         item {
+            SectionHeader("Diagnostics")
+        }
+        item {
+            SettingsCard {
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text(
+                        text = "Crash logs are stored locally on this device and are never uploaded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = {
+                            crashLogText = app.crashLog.read().ifBlank { "No crashes logged." }
+                            showCrashLogs = true
+                        }) {
+                            Text("View crash logs")
+                        }
+                        TextButton(onClick = {
+                            app.crashLog.clear()
+                            scope.launch { snackbarHostState.showSnackbar("Crash logs cleared") }
+                        }) {
+                            Text("Clear crash logs")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -617,6 +655,22 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+    if (showCrashLogs) {
+        AlertDialog(
+            onDismissRequest = { showCrashLogs = false },
+            title = { Text("Crash logs") },
+            text = {
+                Text(
+                    text = crashLogText,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showCrashLogs = false }) { Text("Close") }
+            }
+        )
     }
     }
 }
