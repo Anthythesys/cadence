@@ -64,7 +64,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.produceState
-import com.cadence.app.config.SettingsStore
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,6 +104,8 @@ import androidx.compose.material3.CircularProgressIndicator
 fun PlaylistsScreen(
     app: CadenceApp,
     controller: PlaybackController?,
+    preferredGenres: List<String> = emptyList(),
+    preferredArtists: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -224,19 +225,19 @@ fun PlaylistsScreen(
     // Discovery-driven smart mixes (Discover Weekly, Daily Mix 1/2) from DiscoveryRepository.
     // Played pool = history entries + playlist songs mapped to DiscoveryTrack.
     // Wrapped in runCatching so failures degrade to empty lists (tiles hidden).
-    LaunchedEffect(Unit) {
+    LaunchedEffect(preferredGenres, preferredArtists) {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 // Genre seeds from the local catalogue + saved genre chips. Failures
                 // degrade to the artist-only discovery path (no crash, no empty mixes).
-                val preferredGenres = SettingsStore.load(
-                    context.getSharedPreferences("com.cadence.app.prefs", Context.MODE_PRIVATE)
-                ).preferredGenres
+                // Preferences are passed in from the parent, which observes live setting
+                // changes so these mixes refresh without an app restart.
                 // Set the disliked predicate once per discovery loading cycle (idempotent)
                 val isDisliked: (String, String) -> Boolean = app.dislikedSongs::isDisliked
                 app.discoveryRepository.setDislikedPredicate(app.dislikedSongs::isDisliked)
                 val topGenres = runCatching { topGenresFrom(app.genreCatalog.entries(), preferredGenres) }
                     .getOrDefault(preferredGenres.take(5))
+                val topArtists = preferredArtists
                 val genreOf: (String, String) -> String? = { title, artist ->
                     runCatching { app.genreCatalog.get(title, artist)?.genre }.getOrNull()
                 }
@@ -273,15 +274,15 @@ fun PlaylistsScreen(
                 }.getOrDefault(emptyList())
 
                 val discoverWeekly = runCatching {
-                    app.discoveryRepository.discoverWeekly(playedPool, limit = 10, force = false, topGenres = topGenres)
+                    app.discoveryRepository.discoverWeekly(playedPool, limit = 10, force = false, topGenres = topGenres, preferredArtists = topArtists)
                 }.getOrDefault(emptyList()).map { it.toEntry() }
 
                 val dailyMix1 = runCatching {
-                    app.discoveryRepository.dailyMix(0, playedPool, limit = 10, force = false, topGenres = topGenres)
+                    app.discoveryRepository.dailyMix(0, playedPool, limit = 10, force = false, topGenres = topGenres, preferredArtists = topArtists)
                 }.getOrDefault(emptyList()).map { it.toEntry() }
 
                 val dailyMix2 = runCatching {
-                    app.discoveryRepository.dailyMix(1, playedPool, limit = 10, force = false, topGenres = topGenres)
+                    app.discoveryRepository.dailyMix(1, playedPool, limit = 10, force = false, topGenres = topGenres, preferredArtists = topArtists)
                 }.getOrDefault(emptyList()).map { it.toEntry() }
 
                 Triple(discoverWeekly, dailyMix1, dailyMix2)

@@ -56,7 +56,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import coil.compose.AsyncImage
 import com.cadence.app.CadenceApp
-import com.cadence.app.config.SettingsStore
 import com.cadence.app.data.Artwork
 import com.cadence.app.data.DownloadedSong
 import com.cadence.app.data.Playlist
@@ -156,6 +155,8 @@ fun HomeScreen(
     refreshSignal: Int,
     onRefresh: () -> Unit,
     onOpenQueue: () -> Unit = {},
+    preferredGenres: List<String> = emptyList(),
+    preferredArtists: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -194,18 +195,17 @@ fun HomeScreen(
     var speedDialPreferredArtists by remember { mutableStateOf<List<String>>(emptyList()) }
     var speedDialPreferredGenres by remember { mutableStateOf<List<String>>(emptyList()) }
 
-    // Load recommendations + home data
-    LaunchedEffect(refreshSignal) {
+    // Load recommendations + home data. Keyed on the preference lists so a live
+    // change in Settings (genre chips / artists) refreshes recommendations without
+    // an app restart — the NavHost retains this screen across tab switches.
+    LaunchedEffect(refreshSignal, preferredGenres, preferredArtists) {
         loading = true
         inferenceError = null
         sectionsLoading = true
         recommendedLoading = true
 
-        // Listening preferences from the same prefs blob Settings writes
+        // Spotify token lives in the same prefs blob (read here for the Spotify API).
         val prefs = context.getSharedPreferences("com.cadence.app.prefs", 0)
-        val savedSettings = SettingsStore.load(prefs)
-        val preferredArtists = savedSettings.preferredArtists
-        val preferredGenres = savedSettings.preferredGenres
 
         // Genre seeds for new-song sourcing: most frequent local-catalog genres first,
         // then the user's saved genre chips. A failed/empty catalog read simply leaves
@@ -510,11 +510,11 @@ fun HomeScreen(
             }
             val recommendedNewDeferred = async(Dispatchers.IO) {
                 runCatching {
-                    app.discoveryRepository.newFromTopArtists(topArtists, knownIds, 6, topGenres)
+                    app.discoveryRepository.newFromTopArtists(topArtists, preferredArtists, knownIds, 6, topGenres)
                 }.getOrDefault(emptyList())
             }
             val newReleasesDeferred = async(Dispatchers.IO) {
-                runCatching { app.discoveryRepository.newReleases(topArtists, knownIds, 10, topGenres) }
+                runCatching { app.discoveryRepository.newReleases(topArtists, preferredArtists, knownIds, 10, topGenres) }
                     .onSuccess { list -> newReleasesList = list.map { it.toEntry() }.filterNot { isDisliked(it.title ?: "", it.artist ?: "") } }
                     .onFailure { _ -> newReleasesList = emptyList() }
             }

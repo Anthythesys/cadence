@@ -107,6 +107,8 @@ import kotlinx.coroutines.withContext
 fun LibraryScreen(
     app: CadenceApp,
     controller: PlaybackController?,
+    preferredGenres: List<String> = emptyList(),
+    preferredArtists: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current

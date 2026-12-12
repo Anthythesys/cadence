@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,17 +53,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.cadence.app.CadenceApp
+import com.cadence.app.config.AppSettings
 import com.cadence.app.config.SettingsStore
 import com.cadence.app.playback.PlaybackController
 import com.cadence.app.ui.SpotifyAuth
 import com.cadence.app.update.UpdateBanner
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import okhttp3.FormBody
@@ -81,30 +86,45 @@ class MainActivity : ComponentActivity() {
         val app = CadenceApp.getInstance(this)
         setContent {
             val prefs = getSharedPreferences(PREFERENCES_FILE, Context.MODE_PRIVATE)
-            var themeMode by rememberSaveable { mutableStateOf(SettingsStore.load(prefs).themeMode) }
-            // Settings writes themeMode straight to prefs; pick the value up on
-            // ON_RESUME (the Settings screen is a full-screen overlay) so a change
-            // repaints the whole app immediately, same as the theme-mode callback.
+            
+            // Observe settings changes in real-time
+            var settings by remember { mutableStateOf(SettingsStore.load(prefs)) }
+            
             DisposableEffect(Unit) {
-                val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_RESUME) {
-                        val current = SettingsStore.load(prefs)
-                        themeMode = current.themeMode
+                // Observe shared preferences for changes
+                var observer: SharedPreferences.OnSharedPreferenceChangeListener? = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                    if (key == "com.cadence.app.settings") {
+                        settings = SettingsStore.load(prefs)
                     }
                 }
-                this@MainActivity.lifecycle.addObserver(observer)
-                onDispose { this@MainActivity.lifecycle.removeObserver(observer) }
+                prefs.registerOnSharedPreferenceChangeListener(observer)
+                onDispose {
+                    prefs.unregisterOnSharedPreferenceChangeListener(observer)
+                }
             }
-            CadenceTheme(themeMode = themeMode) {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    if (app == null) {
-                        AppUnavailableScreen()
-                    } else {
-                        CadenceScaffold(
-                            app = app,
-                            themeMode = themeMode,
-                            onThemeModeChange = { themeMode = it }
-                        )
+            CadenceTheme(themeMode = settings.themeMode) {
+                // A picked secondary colour drives the whole accent family (primary,
+                // secondary, tertiary + their containers and on-colors) so text/icons
+                // tinted with any accent slot follow the pick; null keeps whatever
+                // CadenceTheme built for the current theme mode.
+                val themedColorScheme = withSecondaryColorOverride(
+                    colorScheme = MaterialTheme.colorScheme,
+                    hex = settings.secondaryColorHex
+                )
+                MaterialTheme(colorScheme = themedColorScheme) {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        if (app == null) {
+                            AppUnavailableScreen()
+                        } else {
+                            CadenceScaffold(
+                                app = app,
+                                themeMode = settings.themeMode,
+                                secondaryColorHex = settings.secondaryColorHex,
+                                onThemeModeChange = { settings = settings.copy(themeMode = it) },
+                                preferredGenres = settings.preferredGenres,
+                                preferredArtists = settings.preferredArtists
+                            )
+                        }
                     }
                 }
             }
@@ -118,14 +138,109 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** ###RRGGBB / #RRGGBB string accepted by the secondary colour picker. */
+// Toggles set in Settings → Appearance → Secondary colour are persisted to AppSettings.secondaryColorHex
 private val HEX_COLOR = Regex("^#?[0-9a-fA-F]{6}$")
+
+/**
+ * Overlay a user-picked secondary colour (Settings → Appearance) onto [colorScheme].
+ *
+ * The whole accent family follows the pick, so every accent slot the UI tints with
+ * recolors consistently: [ColorScheme.primary], [ColorScheme.secondary],
+ * [ColorScheme.tertiary], their containers, and the matching on-colors — each derived
+ * with plain lightness math. The containers are nudged darker in a dark scheme and
+ * lighter in a light one, while each on-color is whichever of black/white reads better
+ * against the slot it sits on. A null or malformed [hex] returns the scheme untouched,
+ * i.e. the theme default.
+ */
+private fun withSecondaryColorOverride(colorScheme: ColorScheme, hex: String?): ColorScheme {
+    val accent = parseHexColor(hex) ?: return colorScheme
+    val dark = colorScheme.background.luminance() < 0.5f
+    val containerStep = if (dark) ACCENT_LIGHTNESS_STEP_DARK else ACCENT_LIGHTNESS_STEP_LIGHT
+    val primary = accent
+    val secondary = accent
+    val primaryContainer = shiftLightness(primary, containerStep)
+    val secondaryContainer = shiftLightness(secondary, containerStep)
+    return colorScheme.copy(
+        primary = primary,
+        primaryContainer = primaryContainer,
+        onPrimary = readableOn(primary),
+        onPrimaryContainer = readableOn(primaryContainer),
+        secondary = secondary,
+        secondaryContainer = secondaryContainer,
+        onSecondary = readableOn(secondary)
+    )
+}
 
 /** "#RRGGBB" (with or without "#") -> opaque [Color]; null for anything else. */
 private fun parseHexColor(hex: String?): Color? {
     val raw = hex?.trim() ?: return null
     if (!HEX_COLOR.matches(raw)) return null
     return Color(0xFF000000L or raw.removePrefix("#").toLong(16))
+}
+
+/** Black or white, whichever contrasts better against [color]. */
+private fun readableOn(color: Color): Color =
+    if (color.luminance() > 0.45f) Color.Black else Color.White
+
+/** Lightness nudges used for the accent-container variants. */
+private const val ACCENT_LIGHTNESS_STEP_DARK = -0.14f
+private const val ACCENT_LIGHTNESS_STEP_LIGHT = 0.16f
+
+/** RGB (0..1 channels) -> HSL as [hue 0..360, saturation 0..1, lightness 0..1]. */
+private fun rgbToHsl(r: Float, g: Float, b: Float, out: FloatArray) {
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val l = (max + min) / 2f
+    if (max == min) {
+        out[0] = 0f
+        out[1] = 0f
+        out[2] = l
+        return
+    }
+    val d = max - min
+    out[1] = if (l > 0.5f) d / (2f - max - min) else d / (max + min)
+    out[0] = when (max) {
+        r -> (((g - b) / d + (if (g < b) 6f else 0f))) * 60f
+        g -> ((b - r) / d + 2f) * 60f
+        else -> ((r - g) / d + 4f) * 60f
+    }
+    out[2] = l
+}
+
+/** HSL (hue in degrees) back to an opaque [Color]. */
+private fun hslToColor(hueDegrees: Float, saturation: Float, lightness: Float): Color {
+    val h = (((hueDegrees % 360f) + 360f) % 360f) / 360f
+    val q = if (lightness < 0.5f) {
+        lightness * (1f + saturation)
+    } else {
+        lightness + saturation - lightness * saturation
+    }
+    val p = 2f * lightness - q
+    return Color(
+        red = hslChannel(h + 1f / 3f, p, q),
+        green = hslChannel(h, p, q),
+        blue = hslChannel(h - 1f / 3f, p, q)
+    )
+}
+
+/** One HSL channel (see the classic hue-to-RGB helper). */
+private fun hslChannel(t: Float, p: Float, q: Float): Float {
+    var v = t
+    if (v < 0f) v += 1f
+    if (v > 1f) v -= 1f
+    return when {
+        v < 1f / 6f -> p + (q - p) * 6f * v
+        v < 1f / 2f -> q
+        v < 2f / 3f -> p + (q - p) * (2f / 3f - v) * 6f
+        else -> p
+    }
+}
+
+/** Nudge a colour's HSL lightness by [delta], keeping hue and saturation. */
+private fun shiftLightness(color: Color, delta: Float): Color {
+    val hsl = FloatArray(3)
+    rgbToHsl(color.red, color.green, color.blue, hsl)
+    return hslToColor(hsl[0], hsl[1], (hsl[2] + delta).coerceIn(0f, 1f))
 }
 
 /** Nav graph routes */
@@ -143,7 +258,10 @@ sealed class Route(val route: String) {
 private fun CadenceScaffold(
     app: CadenceApp,
     themeMode: String,
-    onThemeModeChange: (String) -> Unit
+    secondaryColorHex: String?,
+    onThemeModeChange: (String) -> Unit,
+    preferredGenres: List<String>,
+    preferredArtists: List<String>
 ) {
     val navController = rememberNavController()
     var showPlayer by rememberSaveable { mutableStateOf(false) }
@@ -192,13 +310,17 @@ private fun CadenceScaffold(
                                 controller = controller,
                                 refreshSignal = 0,
                                 onRefresh = {},
-                                onOpenQueue = { navController.navigate(Route.Queue.route) }
+                                onOpenQueue = { navController.navigate(Route.Queue.route) },
+                                preferredGenres = preferredGenres,
+                                preferredArtists = preferredArtists
                             )
                         }
                         composable(Route.Queue.route) {
                             LibraryScreen(
                                 app = app,
-                                controller = controller
+                                controller = controller,
+                                preferredGenres = preferredGenres,
+                                preferredArtists = preferredArtists
                             )
                         }
                         composable(Route.Search.route) {
@@ -210,7 +332,9 @@ private fun CadenceScaffold(
                         composable(Route.Playlists.route) {
                             PlaylistsScreen(
                                 app = app,
-                                controller = controller
+                                controller = controller,
+                                preferredGenres = preferredGenres,
+                                preferredArtists = preferredArtists
                             )
                         }
                     }

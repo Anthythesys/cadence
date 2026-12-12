@@ -230,13 +230,14 @@ class DiscoveryRepository(
      */
     suspend fun newFromTopArtists(
         topArtists: List<String>,
+        preferredArtists: List<String> = emptyList(),
         excludeIds: Set<String>,
         limit: Int,
         topGenres: List<String> = emptyList()
     ): List<DiscoveryTrack> {
         if (limit <= 0) return emptyList()
         val wanted = topGenres.map(::normalizeGenre).toSet()
-        val sources = querySources(topArtists, topGenres)
+        val sources = querySources(topArtists, preferredArtists, topGenres)
         val candidates = collect(sources, HashSet(excludeIds), Int.MAX_VALUE, wanted)
         return rankCandidates(candidates, wanted).take(limit)
     }
@@ -251,13 +252,14 @@ class DiscoveryRepository(
      */
     suspend fun newReleases(
         topArtists: List<String>,
+        preferredArtists: List<String> = emptyList(),
         excludeIds: Set<String>,
         limit: Int = 10,
         topGenres: List<String> = emptyList()
     ): List<DiscoveryTrack> {
         if (limit <= 0) return emptyList()
         val wanted = topGenres.map(::normalizeGenre).toSet()
-        val sources = querySources(topArtists, topGenres)
+        val sources = querySources(topArtists, preferredArtists, topGenres)
         val candidates = collect(sources, HashSet(excludeIds), PER_ARTIST_CAP, wanted)
 
         val buckets = LinkedHashMap<String, MutableList<Candidate>>()
@@ -300,7 +302,8 @@ class DiscoveryRepository(
         playedPool: List<DiscoveryTrack>,
         limit: Int = 10,
         force: Boolean = false,
-        topGenres: List<String> = emptyList()
+        topGenres: List<String> = emptyList(),
+        preferredArtists: List<String> = emptyList()
     ): List<DiscoveryTrack> {
         val cache = loadCache()
         val epoch = weeklyEpoch(now())
@@ -309,7 +312,7 @@ class DiscoveryRepository(
         }
 
         val percent = WEEKLY_NEW_PERCENT
-        val mixed = generateMix(playedPool, percent, limit, seed = epoch, topGenres = topGenres)
+        val mixed = generateMix(playedPool, percent, limit, seed = epoch, topGenres = topGenres, preferredArtists = preferredArtists)
         saveCache(cache.copy(weeklyEpoch = epoch, discoverWeekly = mixed))
         return mixed
     }
@@ -324,7 +327,8 @@ class DiscoveryRepository(
         playedPool: List<DiscoveryTrack>,
         limit: Int = 10,
         force: Boolean = false,
-        topGenres: List<String> = emptyList()
+        topGenres: List<String> = emptyList(),
+        preferredArtists: List<String> = emptyList()
     ): List<DiscoveryTrack> {
         if (slot < 0) return emptyList()
         val cache = loadCache()
@@ -339,7 +343,7 @@ class DiscoveryRepository(
         while (base.size <= slot) base.add(emptyList())
 
         val percent = DAILY_NEW_PERCENT
-        val mixed = generateMix(playedPool, percent, limit, seed = daySeed(day, slot), topGenres = topGenres)
+        val mixed = generateMix(playedPool, percent, limit, seed = daySeed(day, slot), topGenres = topGenres, preferredArtists = preferredArtists)
         base[slot] = mixed
         saveCache(cache.copy(dailyDay = day, dailyMixes = base))
         return mixed
@@ -352,7 +356,8 @@ class DiscoveryRepository(
         percent: Int,
         limit: Int,
         seed: Long,
-        topGenres: List<String>
+        topGenres: List<String>,
+        preferredArtists: List<String> = emptyList()
     ): List<DiscoveryTrack> {
         val playedPoolFiltered = playedPool.filterNot { isDislikedTrack(it) }
         val neededNew = Math.round(limit * percent / 100.0).toInt()
@@ -361,7 +366,7 @@ class DiscoveryRepository(
         // A genre carried on the pool tracks is a valid fallback when the call site
         // has not yet derived genres from the catalogue/settings.
         val genres = topGenres.ifEmpty { topGenresFromTracks(playedPoolFiltered) }
-        val newTracks = newFromTopArtists(topArtists, exclude, maxOf(neededNew, limit), genres)
+        val newTracks = newFromTopArtists(topArtists, preferredArtists, exclude, maxOf(neededNew, limit), genres)
         return mix(newTracks, playedPoolFiltered, percent, limit, seed)
     }
 
@@ -371,13 +376,22 @@ class DiscoveryRepository(
      * at [MAX_SEARCH_QUERIES] so discovery stays cheap. Each genre contributes at least
      * one query, alternating the "music mix" / "songs" templates by genre index.
      */
-    private fun querySources(topArtists: List<String>, topGenres: List<String>): List<QuerySource> {
+    private fun querySources(
+        topArtists: List<String>,
+        preferredArtists: List<String>,
+        topGenres: List<String>
+    ): List<QuerySource> {
         val artists = topArtists.filter { it.isNotBlank() }.distinct().take(MAX_ARTISTS)
+        val preferred = preferredArtists.filter { it.isNotBlank() }.distinct().take(MAX_ARTISTS)
         val artistQueries = artists.flatMap { artist ->
             listOf(QuerySource(artist, artist), QuerySource(artist, "$artist songs"))
         }
+        // Preferred artists get boosted: their queries go first and are capped higher
+        val preferredArtistQueries = preferred.flatMap { artist ->
+            listOf(QuerySource(artist, artist), QuerySource(artist, "$artist songs"))
+        }
         val genres = topGenres.filter { it.isNotBlank() }.distinct().take(MAX_GENRES)
-        if (genres.isEmpty()) return artistQueries
+        if (genres.isEmpty()) return preferredArtistQueries + artistQueries
 
         val genreQueries = genres.flatMapIndexed { index, genre ->
             val first = "$genre music mix"
@@ -387,9 +401,12 @@ class DiscoveryRepository(
         }
 
         val out = ArrayList<QuerySource>(MAX_SEARCH_QUERIES)
+        var pi = 0
         var ai = 0
         var gi = 0
-        while (out.size < MAX_SEARCH_QUERIES && (ai < artistQueries.size || gi < genreQueries.size)) {
+        while (out.size < MAX_SEARCH_QUERIES && (pi < preferredArtistQueries.size || ai < artistQueries.size || gi < genreQueries.size)) {
+            if (pi < preferredArtistQueries.size) out += preferredArtistQueries[pi++]
+            if (out.size >= MAX_SEARCH_QUERIES) break
             if (ai < artistQueries.size) out += artistQueries[ai++]
             if (out.size >= MAX_SEARCH_QUERIES) break
             if (gi < genreQueries.size) out += genreQueries[gi++]

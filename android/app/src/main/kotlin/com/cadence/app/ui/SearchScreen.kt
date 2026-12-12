@@ -1,6 +1,7 @@
 package com.cadence.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -29,6 +31,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
@@ -90,6 +93,15 @@ fun SearchScreen(
     var searchTrigger by remember { mutableIntStateOf(0) }
     /** Filter selected by the type chips. */
     var selectedFilter by remember { mutableStateOf("All") }
+
+    // ── Search history ───────────────────────────────────────────────
+    // Kept in a mutable state so the UI recomposes instantly when a query is
+    // recorded or removed; disk persistence runs on IO.
+    var history by remember { mutableStateOf(app.searchHistory.entries()) }
+    // Tracks the last query written to history within the current search so the
+    // debounced auto-search and the manual button don't record it twice.
+    var lastRecordedQuery by remember { mutableStateOf<String?>(null) }
+
     // Playlist browsing sheet
     var openPlaylistHit by remember { mutableStateOf<SearchHit?>(null) }
     var playlistTracks by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
@@ -115,6 +127,16 @@ fun SearchScreen(
         delay(350L)
         searching = true
         searchError = null
+        // Record the query in history once per search (io), then refresh the list.
+        if (lastRecordedQuery != query.trim()) {
+            lastRecordedQuery = query.trim()
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching { app.searchHistory.add(query) }
+                }
+                history = app.searchHistory.entries()
+            }
+        }
         val result = withContext(Dispatchers.IO) {
             runCatching { app.youtubeSearch.search(query) }
         }
@@ -406,6 +428,71 @@ fun SearchScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // ── Recent searches (shown when the field is empty) ──────────
+        if (query.isBlank() && history.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Recent searches",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { app.searchHistory.clear() }
+                                history = emptyList()
+                            }
+                        }
+                    ) {
+                        Text("Clear all")
+                    }
+                }
+            }
+            items(history, key = { "history_${it.query}" }) { entry ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.size(12.dp))
+                    Text(
+                        text = entry.query,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                query = entry.query
+                                lastRecordedQuery = null
+                                manualSearchTrigger()
+                            }
+                    )
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { app.searchHistory.remove(entry.query) }
+                                history = app.searchHistory.entries()
+                            }
+                        }
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Remove ${entry.query}",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
 

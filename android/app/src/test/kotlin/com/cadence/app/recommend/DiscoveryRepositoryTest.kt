@@ -157,7 +157,7 @@ class DiscoveryRepositoryTest {
         val search: suspend (String) -> List<SearchHit> = { q -> results[q].orEmpty() }
         val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true })
 
-        val out = repo.newFromTopArtists(listOf("A"), setOf("seen"), 10)
+        val out = repo.newFromTopArtists(listOf("A"), emptyList(), setOf("seen"), 10)
 
         assertEquals(listOf("a1"), out.map { it.id })
         assertTrue(out.all { it.isNew })
@@ -174,7 +174,7 @@ class DiscoveryRepositoryTest {
         val search: suspend (String) -> List<SearchHit> = { q -> results[q].orEmpty() }
         val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true })
 
-        val out = repo.newReleases(listOf("A", "B"), emptySet(), limit = 4)
+        val out = repo.newReleases(listOf("A", "B"), emptyList(), emptySet(), limit = 4)
 
         assertEquals(listOf("a1", "b1", "a2", "b2"), out.map { it.id })
     }
@@ -205,17 +205,17 @@ class DiscoveryRepositoryTest {
         val search: suspend (String) -> List<SearchHit> = { q -> calls++; results[q].orEmpty() }
         val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true }, now = { nowMs })
 
-        val first = repo.discoverWeekly(playedPool(), limit = 10)
+        val first = repo.discoverWeekly(playedPool(), limit = 10, preferredArtists = emptyList())
         assertEquals(10, first.size)
         val callsAfterFirst = calls
         assertTrue(callsAfterFirst > 0)
 
-        val second = repo.discoverWeekly(playedPool(), limit = 10)
+        val second = repo.discoverWeekly(playedPool(), limit = 10, preferredArtists = emptyList())
         assertEquals(first, second, "same week must return the cached list")
         assertEquals(callsAfterFirst, calls, "cached read must not hit search again")
 
         nowMs += 8 * 86_400_000L // next weekly epoch
-        val third = repo.discoverWeekly(playedPool(), limit = 10)
+        val third = repo.discoverWeekly(playedPool(), limit = 10, preferredArtists = emptyList())
         assertEquals(10, third.size)
         assertTrue(calls > callsAfterFirst, "a new week must regenerate")
     }
@@ -230,27 +230,27 @@ class DiscoveryRepositoryTest {
         val search: suspend (String) -> List<SearchHit> = { q -> calls++; results[q].orEmpty() }
         val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true }, now = { nowMs })
 
-        val mix0 = repo.dailyMix(0, playedPool(), limit = 10)
+        val mix0 = repo.dailyMix(0, playedPool(), limit = 10, preferredArtists = emptyList())
         assertEquals(10, mix0.size)
         assertEquals(6, newCount(mix0))
         assertEquals(4, playedCount(mix0))
         val callsAfterMix0 = calls
 
-        assertEquals(mix0, repo.dailyMix(0, playedPool(), limit = 10), "same day slot must be cached")
+        assertEquals(mix0, repo.dailyMix(0, playedPool(), limit = 10, preferredArtists = emptyList()), "same day slot must be cached")
         assertEquals(callsAfterMix0, calls)
 
         // A different slot is generated independently.
-        val mix1 = repo.dailyMix(1, playedPool(), limit = 10)
+        val mix1 = repo.dailyMix(1, playedPool(), limit = 10, preferredArtists = emptyList())
         assertEquals(10, mix1.size)
         assertTrue(calls > callsAfterMix0, "slot 1 must generate, not reuse slot 0")
 
         // Slot 0 remains cached after slot 1 is built.
         val callsAfterMix1 = calls
-        assertEquals(mix0, repo.dailyMix(0, playedPool(), limit = 10))
+        assertEquals(mix0, repo.dailyMix(0, playedPool(), limit = 10, preferredArtists = emptyList()))
         assertEquals(callsAfterMix1, calls)
 
         nowMs += 86_400_000L // next day
-        val regenerated = repo.dailyMix(0, playedPool(), limit = 10)
+        val regenerated = repo.dailyMix(0, playedPool(), limit = 10, preferredArtists = emptyList())
         assertEquals(10, regenerated.size)
         assertTrue(calls > callsAfterMix1, "a new day must regenerate the slot")
     }
@@ -283,7 +283,7 @@ class DiscoveryRepositoryTest {
         val search: suspend (String) -> List<SearchHit> = { q -> queries += q; results[q].orEmpty() }
         val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true })
 
-        val out = repo.newFromTopArtists(listOf("A"), setOf("seen"), 10, listOf("Rock"))
+        val out = repo.newFromTopArtists(listOf("A"), emptyList(), setOf("seen"), 10, listOf("Rock"))
 
         // Genre-query hits lead, artist hits are interleaved, no duplicates/excluded ids.
         assertEquals(listOf("g1", "a1", "g2", "a2"), out.map { it.id })
@@ -309,7 +309,7 @@ class DiscoveryRepositoryTest {
             genreLookup = { title, _ -> if (title == "T-a2") "Rock" else null }
         )
 
-        val out = repo.newFromTopArtists(listOf("A"), emptySet(), 10, listOf("Rock"))
+        val out = repo.newFromTopArtists(listOf("A"), emptyList(), setOf("seen"), 10, listOf("Rock"))
 
         assertEquals("a2", out.first().id)
         assertEquals("Rock", out.first().genre) // artist hit inherits the cached genre
@@ -329,7 +329,7 @@ class DiscoveryRepositoryTest {
         val search: suspend (String) -> List<SearchHit> = { q -> results[q].orEmpty() }
         val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true })
 
-        val out = repo.newReleases(listOf("A"), emptySet(), limit = 4, topGenres = listOf("Rock"))
+        val out = repo.newReleases(listOf("A"), emptyList(), emptySet(), 4, listOf("Rock"))
 
         assertEquals(listOf("g1", "a1", "g2", "a2"), out.map { it.id })
         assertEquals("Rock", out[0].genre)

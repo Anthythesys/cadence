@@ -441,7 +441,7 @@ class CadencePlayerService : MediaLibraryService() {
 
             // Fetch new tracks from top artists AND top genres, excluding live + played ids.
             val excludeIds = liveIds + playedDeduped.map { it.id }.toSet()
-            val newTracks = app.discoveryRepository.newFromTopArtists(topArtists, excludeIds, needed, topGenres)
+            val newTracks = app.discoveryRepository.newFromTopArtists(topArtists, emptyList(), excludeIds, needed, topGenres)
 
             // Mix 25% new / 75% played, seeded per day for stability.
             val seed = System.currentTimeMillis() / 86_400_000L // daily epoch
