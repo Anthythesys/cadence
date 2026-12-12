@@ -2,14 +2,18 @@ package com.cadence.app.playback
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -73,6 +77,30 @@ class CadencePlayerService : MediaLibraryService() {
     private var resolver: ResilientStreamResolver? = null
     private val consecutiveErrors = AtomicInteger(0)
     private val sessionLock = Any()
+
+    // Guard so onDestroy never unregisters a receiver that was never registered.
+    private var audioBecomingNoisyRegistered = false
+
+    /**
+     * Pauses playback when the audio output is lost — wired headphone unplug,
+     * Bluetooth headset disconnect, or any switch back to the device speaker.
+     *
+     * [AudioManager.ACTION_AUDIO_BECOMING_NOISY] is the canonical signal for this and
+     * covers both wired and Bluetooth outputs (unlike ACTION_HEADSET_PLUG, which is
+     * sticky and only reports plug events). Dynamically registered here so no manifest
+     * receiver is needed; delivery is on the main thread, which is where player calls
+     * must happen.
+     */
+    private val audioBecomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+            val current = player ?: return
+            if (current.isPlaying) {
+                Log.d(tag, "Audio output lost — pausing playback")
+                current.pause()
+            }
+        }
+    }
 
     // Loudness (LUFS) of each resolved stream, keyed by video id. Populated lazily by
     // the ResolvingDataSource.Resolver after a successful resolve; consumed by
@@ -168,6 +196,15 @@ class CadencePlayerService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        // Pause when headphones/Bluetooth are disconnected so audio never blares
+        // out of the device speaker. RECEIVER_NOT_EXPORTED is required on API 33+.
+        ContextCompat.registerReceiver(
+            this,
+            audioBecomingNoisyReceiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        audioBecomingNoisyRegistered = true
         // Pre-create the session eagerly; onGetSession() would also create it lazily
         // on the first controller connection.
         ensureSession()
@@ -811,6 +848,10 @@ class CadencePlayerService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        if (audioBecomingNoisyRegistered) {
+            unregisterReceiver(audioBecomingNoisyReceiver)
+            audioBecomingNoisyRegistered = false
+        }
         synchronized(sessionLock) {
             mediaLibrarySession?.release()
             mediaLibrarySession = null

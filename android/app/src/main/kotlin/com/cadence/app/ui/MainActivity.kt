@@ -102,6 +102,21 @@ class MainActivity : ComponentActivity() {
                     prefs.unregisterOnSharedPreferenceChangeListener(observer)
                 }
             }
+
+            // When the user returns from the system "Install unknown apps" settings,
+            // resume the update action that was gated on that permission.
+            if (app != null) {
+                DisposableEffect(app) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            com.cadence.app.update.UpdateChecker.onResume(app)
+                        }
+                    }
+                    lifecycle.addObserver(observer)
+                    onDispose { lifecycle.removeObserver(observer) }
+                }
+            }
+
             CadenceTheme(themeMode = settings.themeMode) {
                 // A picked secondary colour drives the whole accent family (primary,
                 // secondary, tertiary + their containers and on-colors) so text/icons

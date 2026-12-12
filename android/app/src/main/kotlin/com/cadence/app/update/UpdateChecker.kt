@@ -63,6 +63,49 @@ object UpdateChecker {
     @Volatile private var startupDone = false
     @Volatile private var checkInFlight = false
 
+    /** Action to resume once the user grants "install unknown apps" in system settings. */
+    private enum class PendingAction { DOWNLOAD, INSTALL }
+
+    @Volatile private var pendingActionAfterPermission: PendingAction? = null
+
+    /**
+     * Gates an update action on the "install unknown apps" permission.
+     *
+     * Without it the APK downloads fine but the system installer silently refuses the
+     * handoff, which looks like a download stuck near 100%. On API 26+ this is a special
+     * per-source permission with no runtime dialog, so we open the system settings screen
+     * for Cadence and remember the action to resume when the user returns.
+     */
+    private fun ensureInstallPermission(app: CadenceApp, action: PendingAction): Boolean {
+        val repo = app.updateRepository
+        if (repo.canInstallUnknownApps()) return true
+        pendingActionAfterPermission = action
+        state = state.copy(
+            error = "Grant 'Install unknown apps' permission for Cadence to install updates"
+        )
+        if (!repo.launchInstallPermissionSettings()) {
+            state = state.copy(
+                error = "Enable 'Install unknown apps' for Cadence in Android settings"
+            )
+        }
+        return false
+    }
+
+    /**
+     * Call from MainActivity on ON_RESUME. If the user just granted the install
+     * permission we resume the action they were trying to perform.
+     */
+    fun onResume(app: CadenceApp) {
+        val action = pendingActionAfterPermission ?: return
+        if (!app.updateRepository.canInstallUnknownApps()) return
+        pendingActionAfterPermission = null
+        state = state.copy(error = null)
+        when (action) {
+            PendingAction.DOWNLOAD -> download(app)
+            PendingAction.INSTALL -> install(app)
+        }
+    }
+
     /**
      * Silent startup check: restores the cached release (so the banner reappears after a
      * process restart until dismissed) and polls GitHub at most once per 6 h.
@@ -82,6 +125,9 @@ object UpdateChecker {
     fun download(app: CadenceApp) {
         val info = state.info ?: return
         if (state.progress != null) return
+        // Gate BEFORE fetching any bytes: without the install permission the download
+        // succeeds but the installer handoff fails, leaving the user stuck at 99%.
+        if (!ensureInstallPermission(app, PendingAction.DOWNLOAD)) return
         scope.launch {
             state = state.copy(
                 progress = UpdateDownloadProgress.of(0, info.sizeBytes),
@@ -104,6 +150,9 @@ object UpdateChecker {
     /** Hands the downloaded APK to the system package installer. */
     fun install(app: CadenceApp) {
         val info = state.info ?: return
+        // Defense in depth: the permission may have been revoked since the download.
+        // Must run before dismiss() below, otherwise the banner is hidden for this tag.
+        if (!ensureInstallPermission(app, PendingAction.INSTALL)) return
         val file = state.downloadedFile ?: app.updateRepository.apkFile(info.tagName)
         if (!file.exists()) {
             // Nothing staged yet: fetch it first, then the Install button becomes available.
@@ -148,6 +197,7 @@ object UpdateChecker {
         state = UpdateUiState()
         startupDone = false
         checkInFlight = false
+        pendingActionAfterPermission = null
     }
 
     private fun launchCheck(app: CadenceApp, force: Boolean) {

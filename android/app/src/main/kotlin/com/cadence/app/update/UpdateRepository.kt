@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
+import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import java.io.File
@@ -305,6 +307,43 @@ class UpdateRepository(
             true
         } catch (e: Throwable) {
             Log.w(TAG, "no installer available: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * True when Cadence may install APKs from outside the Play Store.
+     *
+     * On API 26+ (our minSdk) this is a special permission granted per-source in
+     * system settings — no runtime permission dialog exists for it. Without it the
+     * system installer silently refuses the handoff after the APK has downloaded,
+     * which looks to the user like a download stuck near 100%.
+     */
+    fun canInstallUnknownApps(): Boolean =
+        try {
+            context.packageManager.canRequestPackageInstalls()
+        } catch (e: Throwable) {
+            Log.w(TAG, "could not read install permission: ${e.message}")
+            false
+        }
+
+    /**
+     * Opens the system "Install unknown apps" screen for Cadence so the user can grant
+     * the permission. Fired from an Application context, hence NEW_TASK.
+     */
+    fun launchInstallPermissionSettings(): Boolean {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}")
+        )
+        if (context !is android.app.Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (e: Throwable) {
+            Log.w(TAG, "no install-permission settings available: ${e.message}")
             false
         }
     }
