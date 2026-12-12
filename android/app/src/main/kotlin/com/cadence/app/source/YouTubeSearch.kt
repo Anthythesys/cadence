@@ -28,13 +28,15 @@ import kotlinx.serialization.json.contentOrNull
  * @param artist       Best-effort artist name (album / suffix runs are stripped) or playlist owner.
  * @param thumbnailUrl Best-effort thumbnail URL (largest rendition) or null when absent.
  * @param type         Result type: "Song", "Video", "Playlist", or "Album".
+ * @param durationMs   Duration in milliseconds, 0 when unknown / not provided by the backend.
  */
 data class SearchHit(
     val id: String,
     val title: String,
     val artist: String,
     val thumbnailUrl: String? = null,
-    val type: String = "Song"
+    val type: String = "Song",
+    val durationMs: Int = 0
 )
 
 /**
@@ -295,13 +297,44 @@ class YouTubeSearch(
             val title = columnText(columns.getOrNull(0))
             if (title.isBlank()) return null
             val rawArtist = columnText(columns.getOrNull(1))
+            val durationMs = parseDuration(rawArtist)
             return SearchHit(
                 id = id,
                 title = title,
                 artist = artistForTyped(rawArtist),
                 thumbnailUrl = thumbnailUrl(renderer),
-                type = hitType(rawArtist)
+                type = hitType(rawArtist),
+                durationMs = durationMs
             )
+        }
+
+        /**
+         * Parse duration from a raw artist/album/duration column string.
+         *
+         * The second flexColumn typically contains runs like:
+         * "Song • Artist • Album • 3:45" or "Video • Artist • 1:23:45"
+         *
+         * We extract the last run that matches HH:MM:SS or MM:SS pattern.
+         * Returns 0 when no duration is found.
+         */
+        internal fun parseDuration(raw: String): Int {
+            if (raw.isBlank()) return 0
+            val runs = raw.split(" • ")
+            for (segment in runs.asReversed()) {
+                val trimmed = segment.trim()
+                // Match HH:MM:SS or MM:SS (and M:SS variants)
+                if (Regex("^\\d{1,2}:\\d{2}:\\d{2}$").matches(trimmed)) {
+                    // HH:MM:SS
+                    val parts = trimmed.split(":").map { it.toInt() }
+                    return parts[0] * 3600_000 + parts[1] * 60_000 + parts[2] * 1000
+                }
+                if (Regex("^\\d{1,2}:\\d{2}$").matches(trimmed)) {
+                    // MM:SS
+                    val parts = trimmed.split(":").map { it.toInt() }
+                    return parts[0] * 60_000 + parts[1] * 1000
+                }
+            }
+            return 0
         }
 
         /**

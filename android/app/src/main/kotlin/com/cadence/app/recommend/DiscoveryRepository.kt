@@ -3,6 +3,7 @@ package com.cadence.app.recommend
 import com.cadence.app.source.SearchHit
 import com.cadence.app.source.YouTubeSearch
 import com.cadence.app.source.genre.CatalogEntry
+import com.cadence.app.playback.SongFilters
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -430,14 +431,14 @@ class DiscoveryRepository(
                 if ((perBucket[source.bucket] ?: 0) >= perBucketCap) break
                 if (hit.type !in setOf("Song", "Video")) continue
                 if (hit.id.isBlank()) continue
-                if (dislikedPredicate(hit.title, hit.artist)) continue  // NEW: filter disliked before dedupe
+                // Duration filter: drop tracks longer than 6 minutes (song aggregators)
+                if (!SongFilters.passesDurationFilter(hit.durationMs)) continue
+                if (dislikedPredicate(hit.title, hit.artist)) continue
                 if (!seen.add(hit.id)) continue
 
                 val artist = hit.artist.ifBlank { source.bucket.removePrefix("genre:") }
                 val catalogGenre = runCatching { genreLookup(hit.title, artist) }.getOrNull()
                     ?.trim()?.takeIf { it.isNotEmpty() }
-                // Genre-sourced hits are tagged with the query genre; artist hits keep
-                // null unless the local catalogue already knows their genre.
                 val genre = source.genre ?: catalogGenre
                 val track = DiscoveryTrack(
                     id = hit.id,
@@ -456,7 +457,21 @@ class DiscoveryRepository(
                 )
             }
         }
-        return out
+        // Near-duplicate title dedupe (prefer entry with artist)
+        return deduplicateCandidates(out)
+    }
+
+    /**
+     * Deduplicates candidates by near-equal titles (token Jaccard >= 0.95),
+     * preferring the entry that has a non-blank artist.
+     */
+    private fun deduplicateCandidates(candidates: List<Candidate>): List<Candidate> {
+        if (candidates.isEmpty()) return candidates
+        return SongFilters.deduplicate(
+            candidates,
+            getTitle = { it.track.title },
+            getArtist = { it.track.artist }
+        )
     }
 
     /**

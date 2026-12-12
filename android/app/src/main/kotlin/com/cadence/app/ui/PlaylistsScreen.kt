@@ -79,6 +79,7 @@ import com.cadence.app.data.DownloadRepository
 import com.cadence.app.data.Playlist
 import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.data.PlaylistSong
+import com.cadence.app.playback.SongFilters
 import com.cadence.app.playback.buildMediaItem
 import com.cadence.app.playback.PlaybackController
 import com.cadence.app.playback.QueuedSong
@@ -888,7 +889,13 @@ private fun PlaylistSongsScreen(
         return@PlaylistSongsScreen
     }
     
-    val songs = sortedPlaylist?.songs ?: emptyList()
+    val songs = sortedPlaylist?.songs
+        ?.let { SongFilters.filterAndDeduplicate(
+            it,
+            getTitle = { it.title },
+            getArtist = { it.artist },
+            getDuration = { it.durationMs }
+        ) } ?: emptyList()
     
     val onSortModeChange = { newMode: String ->
         sortMode = newMode

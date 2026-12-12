@@ -1,0 +1,158 @@
+package com.cadence.app.playback
+
+import com.cadence.app.source.SearchHit
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SongFiltersTest {
+
+    // ── Duration filter ─────────────────────────────────────────────
+
+    @Test
+    fun `passesDurationFilter allows unknown duration`() {
+        assertTrue(SongFilters.passesDurationFilter(0))
+    }
+
+    @Test
+    fun `passesDurationFilter allows songs at or under six minutes`() {
+        assertTrue(SongFilters.passesDurationFilter(SongFilters.MAX_SONG_DURATION_MS))
+        assertTrue(SongFilters.passesDurationFilter(3 * 60 * 1000))
+    }
+
+    @Test
+    fun `passesDurationFilter rejects songs over six minutes`() {
+        assertFalse(SongFilters.passesDurationFilter(SongFilters.MAX_SONG_DURATION_MS + 1))
+        assertFalse(SongFilters.passesDurationFilter(90 * 60 * 1000))
+    }
+
+    @Test
+    fun `filterByDuration drops aggregators from search hits`() {
+        val hits = listOf(
+            SearchHit(id = "a", title = "Song", artist = "A", durationMs = 3 * 60 * 1000),
+            SearchHit(id = "b", title = "Mega Mix", artist = "DJ", durationMs = 90 * 60 * 1000),
+            SearchHit(id = "c", title = "Unknown", artist = "U", durationMs = 0)
+        )
+        val filtered = SongFilters.filterByDuration(hits)
+        assertEquals(listOf("a", "c"), filtered.map { it.id })
+    }
+
+    // ── Duration parsing from raw column text ───────────────────────
+
+    @Test
+    fun `parseDuration reads MM SS and HH MM SS formats`() {
+        assertEquals(225_000, com.cadence.app.source.YouTubeSearch.parseDuration("Artist • Album • 3:45"))
+        assertEquals(3_661_000, com.cadence.app.source.YouTubeSearch.parseDuration("Video • Host • 1:01:01"))
+        assertEquals(45_000, com.cadence.app.source.YouTubeSearch.parseDuration("Artist • 0:45"))
+    }
+
+    @Test
+    fun `parseDuration returns zero when no duration present`() {
+        assertEquals(0, com.cadence.app.source.YouTubeSearch.parseDuration("Artist • Album"))
+        assertEquals(0, com.cadence.app.source.YouTubeSearch.parseDuration(""))
+    }
+
+    // ── Deduplication ───────────────────────────────────────────────
+
+    @Test
+    fun `deduplicate keeps one entry per exact normalized title`() {
+        val hits = listOf(
+            SearchHit(id = "a", title = "Hello (Official Video)", artist = "Artist"),
+            SearchHit(id = "b", title = "Hello", artist = "Artist"),
+            SearchHit(id = "c", title = "Other", artist = "Other")
+        )
+        val deduped = SongFilters.deduplicate(
+            hits,
+            getTitle = { it.title },
+            getArtist = { it.artist }
+        )
+        assertEquals(2, deduped.size)
+        // "Other" survives; exactly one of the two "Hello" variants survives
+        assertTrue(deduped.any { it.title == "Other" })
+    }
+
+    @Test
+    fun `deduplicate prefers the entry that has an artist`() {
+        val hits = listOf(
+            SearchHit(id = "a", title = "Song", artist = ""),
+            SearchHit(id = "b", title = "Song", artist = "Artist")
+        )
+        val deduped = SongFilters.deduplicate(
+            hits,
+            getTitle = { it.title },
+            getArtist = { it.artist }
+        )
+        assertEquals(1, deduped.size)
+        assertEquals("Artist", deduped.first().artist)
+        assertEquals("b", deduped.first().id)
+    }
+
+    @Test
+    fun `deduplicate merges near-identical titles across groups`() {
+        val hits = listOf(
+            SearchHit(id = "a", title = "Shape Of You", artist = "Artist"),
+            SearchHit(id = "b", title = "Shape Of You (Remastered)", artist = "")
+        )
+        val deduped = SongFilters.deduplicate(
+            hits,
+            getTitle = { it.title },
+            getArtist = { it.artist }
+        )
+        assertEquals(1, deduped.size)
+        // The entry with the artist wins the merge
+        assertEquals("a", deduped.first().id)
+    }
+
+    @Test
+    fun `deduplicate leaves distinct songs untouched`() {
+        val hits = listOf(
+            SearchHit(id = "a", title = "First Song", artist = "A"),
+            SearchHit(id = "b", title = "Second Song", artist = "B")
+        )
+        val deduped = SongFilters.deduplicate(
+            hits,
+            getTitle = { it.title },
+            getArtist = { it.artist }
+        )
+        assertEquals(2, deduped.size)
+    }
+
+    @Test
+    fun `filterAndDeduplicate applies duration cap before dedupe`() {
+        val songs = listOf(
+            SongFiltersSong("a", "Hello", "A", 5 * 60 * 1000),
+            SongFiltersSong("b", "Hello (Live)", "", 4 * 60 * 1000),
+            SongFiltersSong("c", "Aggregator Mix", "DJ", 90 * 60 * 1000)
+        )
+        val result = SongFilters.filterAndDeduplicate(
+            songs,
+            getTitle = { it.title },
+            getArtist = { it.artist },
+            getDuration = { it.durationMs }
+        )
+        // "Aggregator Mix" is dropped by the duration cap; the two "Hello"
+        // variants merge into the one with an artist.
+        assertEquals(1, result.size)
+        assertEquals("a", result.first().id)
+    }
+
+    // ── Similarity ──────────────────────────────────────────────────
+
+    @Test
+    fun `titleSimilarity scores identical titles as one`() {
+        assertEquals(1.0, SongFilters.titleSimilarity("Hello", "", "Hello", ""), 0.0001)
+    }
+
+    @Test
+    fun `titleSimilarity scores disjoint titles as zero`() {
+        assertEquals(0.0, SongFilters.titleSimilarity("Hello", "", "Goodbye", ""), 0.0001)
+    }
+
+    private data class SongFiltersSong(
+        val id: String,
+        val title: String,
+        val artist: String,
+        val durationMs: Int
+    )
+}

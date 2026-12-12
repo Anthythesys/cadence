@@ -65,6 +65,7 @@ import com.cadence.app.playback.PlaybackController
 import com.cadence.app.playback.QueueRepository
 import com.cadence.app.playback.QueuedSong
 import com.cadence.app.playback.QueueState
+import com.cadence.app.playback.SongFilters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -145,7 +146,14 @@ fun SearchScreen(
         // would otherwise leave the results list with no usable viewport.
         keyboardController?.hide()
         if (result.isSuccess) {
-            hits = result.getOrNull().orEmpty()
+            val rawHits = result.getOrNull().orEmpty()
+            // Apply global duration cap and near-duplicate title dedupe
+            hits = SongFilters.filterAndDeduplicate(
+                rawHits,
+                getTitle = { it.title },
+                getArtist = { it.artist },
+                getDuration = { it.durationMs }
+            )
         } else {
             hits = emptyList()
             val detail = result.exceptionOrNull()?.message
@@ -300,8 +308,14 @@ fun SearchScreen(
             }
             playlistLoading = false
             result.onSuccess { tracks ->
-                playlistTracks = tracks
-                if (tracks.isEmpty()) playlistError = "No tracks found"
+                // Apply global duration cap and near-duplicate title dedupe
+                playlistTracks = SongFilters.filterAndDeduplicate(
+                    tracks,
+                    getTitle = { it.title },
+                    getArtist = { it.artist },
+                    getDuration = { it.durationMs }
+                )
+                if (playlistTracks.isEmpty()) playlistError = "No tracks found"
             }.onFailure { error ->
                 playlistError = error.message?.ifEmpty { "Couldn't load playlist" } ?: "Couldn't load playlist"
             }

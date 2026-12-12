@@ -67,6 +67,7 @@ import com.cadence.app.recommend.ListeningHistory
 import com.cadence.app.recommend.MetadataRecommender
 import com.cadence.app.recommend.topGenresFrom
 import com.cadence.app.playback.QueuedSong
+import com.cadence.app.playback.SongFilters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -1247,13 +1248,20 @@ internal fun buildLocalSongPool(
         )
     }
 
-    return best.values
+    val pool = best.values
         .sortedWith(
             compareByDescending<Pair<PlaylistSong, Int>> { it.second }
                 .thenBy { it.first.title }
                 .thenBy { it.first.id }
         )
         .map { it.first }
+    // Apply global duration cap and near-duplicate title dedupe
+    return SongFilters.filterAndDeduplicate(
+        pool,
+        getTitle = { it.title },
+        getArtist = { it.artist },
+        getDuration = { it.durationMs }
+    )
 }
 
 /**
@@ -1329,7 +1337,14 @@ internal fun buildAutoQueue(
     online: Boolean,
     limit: Int = AUTO_QUEUE_LENGTH
 ): List<PlaylistSong> {
-    val localPool = pool.filter { !it.localUri.isNullOrBlank() }
+    // Apply global duration cap and near-duplicate title dedupe
+    val filteredPool = SongFilters.filterAndDeduplicate(
+        pool,
+        getTitle = { it.title },
+        getArtist = { it.artist },
+        getDuration = { it.durationMs }
+    )
+    val localPool = filteredPool.filter { !it.localUri.isNullOrBlank() }
     // Offline with local songs available → downloads only. Offline with nothing
     // local, or online → the whole pool.
     val base = if (!online && localPool.isNotEmpty()) localPool else pool
