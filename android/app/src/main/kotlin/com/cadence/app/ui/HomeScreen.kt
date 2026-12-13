@@ -238,8 +238,13 @@ fun HomeScreen(
                 // Combine and deduplicate by trackId (keep the most recent entry if duplicate)
                 val allEntries = (recentEntries + playlistEntries).distinctBy { it.trackId }
 
-                // Filter out any with null trackId (shouldn't happen, but just in case)
-                allEntries.filter { it.trackId.isNotEmpty() }
+                // Drop aggregators / near-duplicates before the model ever sees them
+                SongFilters.filterAndDeduplicate(
+                    allEntries.filter { it.trackId.isNotEmpty() },
+                    getTitle = { it.title ?: "" },
+                    getArtist = { it.artist ?: "" },
+                    getDuration = { 0 }
+                )
             }
         }
 
@@ -313,7 +318,13 @@ fun HomeScreen(
 
         loading = false
         if (result.isSuccess) {
-            recommendedTracks = result.getOrNull() ?: emptyList()
+            // Final safety net on the model-driven recommendation output
+            recommendedTracks = SongFilters.filterAndDeduplicate(
+                result.getOrNull() ?: emptyList(),
+                getTitle = { it.title ?: "" },
+                getArtist = { it.artist ?: "" },
+                getDuration = { 0 }
+            )
             // Also update recommendedEntries for backward compatibility with SmartMixTile
             recommendedEntries = recommendedTracks
         } else {
@@ -369,8 +380,11 @@ fun HomeScreen(
                                     .getOrDefault(emptyList())
                             }
 
-                        // Combine all tracks
-                        val allTracks = likedTracks + playlistTracks
+                        // Combine all tracks, dropping aggregators before recommendation
+                        val allTracks = SongFilters.filterAggregators(
+                            likedTracks + playlistTracks,
+                            getTitle = { it.title }
+                        )
 
                         if (allTracks.isNotEmpty()) {
                             // Build artist name -> artistId map from tracks
@@ -408,8 +422,13 @@ fun HomeScreen(
                                     limit = 10
                                 )
 
-                                // Convert to Entries
-                                recommendedEntries = recommender.mixEntries(recommendedTracks)
+                                // Convert to Entries with the same aggregator/dedupe rules
+                                recommendedEntries = SongFilters.filterAndDeduplicate(
+                                    recommender.mixEntries(recommendedTracks),
+                                    getTitle = { it.title ?: "" },
+                                    getArtist = { it.artist ?: "" },
+                                    getDuration = { 0 }
+                                )
                             }
                         }
                     }

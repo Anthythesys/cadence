@@ -84,6 +84,9 @@ object SongFilters {
         Regex("\\bbest of\\b.*\\b(?:19|20)\\d{2}\\b"), // "Best of Rock 2024" but not "Best of Both Worlds"
         Regex("\\bgreatest hits\\b"),
         Regex("\\btop hits\\b"),
+        Regex("\\bhits?\\b.*\\b(?:19|20)\\d{2}\\b"), // "Pop Hits 2026", "Dance Hits 2025"
+        Regex("\\b(?:19|20)\\d{2}\\b.*\\bhits?\\b"), // "2026 Pop Hits"
+        Regex("\\b(?:spotify|apple music|amazon music|youtube music|deezer|tidal)\\b.*\\b(?:hits|mix|compilation|playlist|20\\d{2})\\b"), // brand-curated compilations
         Regex("\\banthology\\b"),
         Regex("\\bplaylists?\\b"),
         Regex("\\bdj sets?\\b|\\bdj mixes\\b|\\bdj mix\\b"),

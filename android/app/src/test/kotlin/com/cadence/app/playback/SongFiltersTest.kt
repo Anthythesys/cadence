@@ -160,6 +160,11 @@ class SongFiltersTest {
         assertTrue(SongFilters.isAggregatorTitle("1 Hour Nonstop Lo-Fi"))
         assertTrue(SongFilters.isAggregatorTitle("Full Album"))
         assertTrue(SongFilters.isAggregatorTitle("100 Songs Playlist"))
+        assertTrue(SongFilters.isAggregatorTitle("Spotify Pop Hits 2026"))
+        assertTrue(SongFilters.isAggregatorTitle("Pop Hits 2026"))
+        assertTrue(SongFilters.isAggregatorTitle("2026 Pop Hits"))
+        assertTrue(SongFilters.isAggregatorTitle("Dance Hits 2025"))
+        assertTrue(SongFilters.isAggregatorTitle("Apple Music Indie Mix"))
     }
 
     @Test
