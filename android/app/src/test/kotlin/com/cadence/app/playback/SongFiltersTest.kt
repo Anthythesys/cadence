@@ -149,6 +149,43 @@ class SongFiltersTest {
         assertEquals(0.0, SongFilters.titleSimilarity("Hello", "", "Goodbye", ""), 0.0001)
     }
 
+    // ── Aggregator detection ────────────────────────────────────────
+
+    @Test
+    fun `isAggregatorTitle detects compilations and mixes`() {
+        assertTrue(SongFilters.isAggregatorTitle("indie/rock/alternative compilation"))
+        assertTrue(SongFilters.isAggregatorTitle("Indie Music Mix"))
+        assertTrue(SongFilters.isAggregatorTitle("Best of Rock 2024"))
+        assertTrue(SongFilters.isAggregatorTitle("Greatest Hits"))
+        assertTrue(SongFilters.isAggregatorTitle("1 Hour Nonstop Lo-Fi"))
+        assertTrue(SongFilters.isAggregatorTitle("Full Album"))
+        assertTrue(SongFilters.isAggregatorTitle("100 Songs Playlist"))
+    }
+
+    @Test
+    fun `isAggregatorTitle leaves real songs alone`() {
+        assertFalse(SongFilters.isAggregatorTitle("Bohemian Rhapsody"))
+        assertFalse(SongFilters.isAggregatorTitle("Yesterday (Remastered)"))
+        assertFalse(SongFilters.isAggregatorTitle("Sweet Child O' Mine"))
+        assertFalse(SongFilters.isAggregatorTitle("Best of Both Worlds"))
+    }
+
+    @Test
+    fun `filterAndDeduplicate drops aggregators with unknown duration`() {
+        val songs = listOf(
+            SongFiltersSong("a", "indie/rock/alternative compilation", "", 0),
+            SongFiltersSong("b", "Real Song", "Artist", 0)
+        )
+        val result = SongFilters.filterAndDeduplicate(
+            songs,
+            getTitle = { it.title },
+            getArtist = { it.artist },
+            getDuration = { it.durationMs }
+        )
+        assertEquals(1, result.size)
+        assertEquals("b", result.first().id)
+    }
+
     private data class SongFiltersSong(
         val id: String,
         val title: String,

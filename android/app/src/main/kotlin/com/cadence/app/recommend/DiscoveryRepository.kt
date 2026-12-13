@@ -149,9 +149,11 @@ class DiscoveryRepository(
     ): List<DiscoveryTrack> {
         if (count <= 0) return emptyList()
         val pct = newPercent.coerceIn(0, 100)
-        // Drop disliked tracks from both input lists (predicate already bound to repo)
-        val filteredNew = newTracks.filterNot { isDislikedTrack(it) }
-        val filteredPlayed = playedTracks.filterNot { isDislikedTrack(it) }
+        // Drop aggregators and disliked tracks from both input lists. This is the
+        // final funnel for Recommended / Discover Weekly / Daily Mixes, so it
+        // catches compilation titles that slipped in from cached played pools too.
+        val filteredNew = newTracks.filterNot { isDislikedTrack(it) || SongFilters.isAggregatorTitle(it.title) }
+        val filteredPlayed = playedTracks.filterNot { isDislikedTrack(it) || SongFilters.isAggregatorTitle(it.title) }
 
         var newCount = Math.round(count * pct / 100.0).toInt().coerceIn(0, count)
         newCount = minOf(newCount, filteredNew.size)
@@ -309,7 +311,9 @@ class DiscoveryRepository(
         val cache = loadCache()
         val epoch = weeklyEpoch(now())
         if (!force && cache.weeklyEpoch == epoch && cache.discoverWeekly.isNotEmpty()) {
-            return cache.discoverWeekly.take(limit).filterNot { isDislikedTrack(it) }
+            // Filter cached entries too: older builds may have saved aggregators.
+            return cache.discoverWeekly.take(limit)
+                .filterNot { isDislikedTrack(it) || SongFilters.isAggregatorTitle(it.title) }
         }
 
         val percent = WEEKLY_NEW_PERCENT
@@ -338,7 +342,8 @@ class DiscoveryRepository(
             cache.dailyDay == day &&
             slot < cache.dailyMixes.size &&
             cache.dailyMixes[slot].isNotEmpty()
-        if (fresh) return cache.dailyMixes[slot].take(limit).filterNot { isDislikedTrack(it) }
+        if (fresh) return cache.dailyMixes[slot].take(limit)
+            .filterNot { isDislikedTrack(it) || SongFilters.isAggregatorTitle(it.title) }
 
         val base = if (cache.dailyDay == day) cache.dailyMixes.toMutableList() else mutableListOf()
         while (base.size <= slot) base.add(emptyList())
@@ -395,8 +400,10 @@ class DiscoveryRepository(
         if (genres.isEmpty()) return preferredArtistQueries + artistQueries
 
         val genreQueries = genres.flatMapIndexed { index, genre ->
-            val first = "$genre music mix"
-            val second = "$genre songs"
+            // Avoid the "music mix" query: YouTube returns compilation/mix videos
+            // for it (song aggregators). Both templates ask for individual songs.
+            val first = "$genre songs"
+            val second = "$genre music"
             val ordered = if (index % 2 == 0) listOf(first, second) else listOf(second, first)
             ordered.map { query -> QuerySource("genre:$genre", query, genre) }
         }
@@ -431,7 +438,8 @@ class DiscoveryRepository(
                 if ((perBucket[source.bucket] ?: 0) >= perBucketCap) break
                 if (hit.type !in setOf("Song", "Video")) continue
                 if (hit.id.isBlank()) continue
-                // Duration filter: drop tracks longer than 6 minutes (song aggregators)
+                // Drop song aggregators (compilations / mixes) and tracks over 6 minutes.
+                if (SongFilters.isAggregatorTitle(hit.title)) continue
                 if (!SongFilters.passesDurationFilter(hit.durationMs)) continue
                 if (dislikedPredicate(hit.title, hit.artist)) continue
                 if (!seen.add(hit.id)) continue

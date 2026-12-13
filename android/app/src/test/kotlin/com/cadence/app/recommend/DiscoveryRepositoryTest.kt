@@ -276,8 +276,8 @@ class DiscoveryRepositoryTest {
         val results = mapOf(
             "A" to listOf(hit("a1", "A")),
             "A songs" to listOf(hit("a2", "A")),
-            "Rock music mix" to listOf(hit("g1", "G1"), hit("a1", "A"), hit("v1", "G", type = "Playlist")),
-            "Rock songs" to listOf(hit("g2", "G2"), hit("seen", "X"))
+            "Rock songs" to listOf(hit("g1", "G1"), hit("a1", "A"), hit("v1", "G", type = "Playlist")),
+            "Rock music" to listOf(hit("g2", "G2"), hit("seen", "X"))
         )
         val queries = mutableListOf<String>()
         val search: suspend (String) -> List<SearchHit> = { q -> queries += q; results[q].orEmpty() }
@@ -289,8 +289,8 @@ class DiscoveryRepositoryTest {
         assertEquals(listOf("g1", "a1", "g2", "a2"), out.map { it.id })
         assertEquals(listOf<String?>("Rock", null, "Rock", null), out.map { it.genre })
         assertTrue(out.all { it.isNew })
-        assertTrue(queries.contains("Rock music mix"))
         assertTrue(queries.contains("Rock songs"))
+        assertTrue(queries.contains("Rock music"))
         assertTrue(queries.size <= 10, "too many queries: $queries")
     }
 
@@ -300,8 +300,8 @@ class DiscoveryRepositoryTest {
         tmpDir.mkdirs()
         val results = mapOf(
             "A" to listOf(hit("a1", "A"), hit("a2", "A")),
-            "Rock music mix" to listOf(hit("g1", "G1")),
-            "Rock songs" to listOf(hit("g2", "G2"))
+            "Rock songs" to listOf(hit("g1", "G1")),
+            "Rock music" to listOf(hit("g2", "G2"))
         )
         val search: suspend (String) -> List<SearchHit> = { q -> results[q].orEmpty() }
         val repo = DiscoveryRepository(
@@ -323,8 +323,8 @@ class DiscoveryRepositoryTest {
         val results = mapOf(
             "A" to listOf(hit("a1", "A")),
             "A songs" to listOf(hit("a2", "A")),
-            "Rock music mix" to listOf(hit("g1", "G1")),
-            "Rock songs" to listOf(hit("g2", "G2"))
+            "Rock songs" to listOf(hit("g1", "G1")),
+            "Rock music" to listOf(hit("g2", "G2"))
         )
         val search: suspend (String) -> List<SearchHit> = { q -> results[q].orEmpty() }
         val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true })

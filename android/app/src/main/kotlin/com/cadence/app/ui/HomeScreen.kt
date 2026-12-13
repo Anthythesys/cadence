@@ -548,7 +548,14 @@ fun HomeScreen(
             val mixed = withContext(Dispatchers.Default) {
                 app.discoveryRepository.mix(newTracks, playedTracks, newPercent = 40, count = 6, seed = seed)
             }
-            recommendedTracks = mixed.map { it.toEntry() }.filterNot { isDisliked(it.title ?: "", it.artist ?: "") }
+            // Final safety net: drop aggregators and near-duplicates from the
+            // rendered Recommended list even if they came from a cached mix.
+            recommendedTracks = SongFilters.filterAndDeduplicate(
+                mixed.map { it.toEntry() }.filterNot { isDisliked(it.title ?: "", it.artist ?: "") },
+                getTitle = { it.title ?: "" },
+                getArtist = { it.artist ?: "" },
+                getDuration = { 0 }
+            )
             recommendedEntries = recommendedTracks
 
             discoveryLoading = false

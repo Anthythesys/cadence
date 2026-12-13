@@ -65,6 +65,49 @@ object SongFilters {
     }
 
     /**
+     * Patterns that mark a result as a song aggregator rather than a real track.
+     * A compilation / mix / "best of" video is often returned for genre queries;
+     * duration is frequently absent (0), so the length cap alone cannot catch it.
+     *
+     * Applied to a normalized title (lowercase, punctuation stripped, common
+     * suffixes removed). Word boundaries keep short markers from matching inside
+     * unrelated words.
+     */
+    private val AGGREGATOR_PATTERNS = listOf(
+        Regex("\\bcompilations?\\b"),
+        Regex("\\bmixtapes?\\b"),
+        Regex("\\bmegamixes\\b|\\bmegamix\\b"),
+        Regex("\\bmixes\\b|\\bmix\\b"),
+        Regex("\\bnonstop\\b|\\bnon stop\\b"),
+        Regex("\\bcontinuous\\b"),
+        Regex("\\bfull albums?\\b|\\bcomplete albums?\\b"),
+        Regex("\\bbest of\\b.*\\b(?:19|20)\\d{2}\\b"), // "Best of Rock 2024" but not "Best of Both Worlds"
+        Regex("\\bgreatest hits\\b"),
+        Regex("\\btop hits\\b"),
+        Regex("\\banthology\\b"),
+        Regex("\\bplaylists?\\b"),
+        Regex("\\bdj sets?\\b|\\bdj mixes\\b|\\bdj mix\\b"),
+        Regex("\\b\\d{1,2}\\s*hours?\\b"),          // "1 hour", "2 hrs"
+        Regex("\\b\\d{2,4}\\s*songs?\\b")           // "100 songs"
+    )
+
+    /**
+     * True when [title] looks like an aggregator/compilation (a mix, "best of",
+     * full album, multi-hour compilation, etc.) rather than a single song.
+     */
+    fun isAggregatorTitle(title: String): Boolean {
+        val normalized = normalizeTitle(title)
+        if (normalized.isBlank()) return false
+        return AGGREGATOR_PATTERNS.any { it.containsMatchIn(normalized) }
+    }
+
+    /**
+     * Drops aggregator/compilation entries from [tracks] by title.
+     */
+    fun <T> filterAggregators(tracks: List<T>, getTitle: (T) -> String): List<T> =
+        tracks.filterNot { isAggregatorTitle(getTitle(it)) }
+
+    /**
      * Checks if a song passes the duration filter.
      *
      * @param durationMs Song duration in milliseconds. 0 = unknown (always passes).
@@ -160,7 +203,7 @@ object SongFilters {
     }
 
     /**
-     * Combined filter: applies duration filter then dedupe.
+     * Combined filter: drops aggregators, then applies the duration cap and dedupe.
      */
     fun <T> filterAndDeduplicate(
         tracks: List<T>,
@@ -169,7 +212,8 @@ object SongFilters {
         getDuration: (T) -> Int,
         similarityThreshold: Double = 0.95
     ): List<T> {
-        val durationFiltered = tracks.filter { passesDurationFilter(getDuration(it)) }
+        val withoutAggregators = filterAggregators(tracks, getTitle)
+        val durationFiltered = withoutAggregators.filter { passesDurationFilter(getDuration(it)) }
         return deduplicate(durationFiltered, getTitle, getArtist, getDuration, similarityThreshold)
     }
 }
