@@ -3,6 +3,7 @@ package com.cadence.app.ui
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,17 +27,24 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
@@ -45,6 +53,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -70,6 +82,7 @@ import com.cadence.app.playback.QueuedSong
 import com.cadence.app.playback.SongFilters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -195,6 +208,71 @@ fun HomeScreen(
     var speedDialHistory by remember { mutableStateOf<List<ListeningHistory.Entry>>(emptyList()) }
     var speedDialPreferredArtists by remember { mutableStateOf<List<String>>(emptyList()) }
     var speedDialPreferredGenres by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    // ── Temporarily hidden tracks (recommendation "not now" for 3 days) ──
+    // Collected so a hide from any row removes it from every section immediately.
+    val swipeScope = rememberCoroutineScope()
+    val swipeMessage = remember { mutableStateOf<String?>(null) }
+    var hiddenIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Auto-dismiss the transient swipe feedback.
+    LaunchedEffect(swipeMessage.value) {
+        swipeMessage.value?.let {
+            delay(2500)
+            swipeMessage.value = null
+        }
+    }
+    fun refreshHidden() {
+        hiddenIds = runCatching { app.hiddenSongs.hiddenIds() }.getOrDefault(emptySet())
+    }
+    LaunchedEffect(Unit) { refreshHidden() }
+
+    /** Hide a track from recommendations for 3 days (the swipe-left gesture). */
+    fun hideEntry(entry: ListeningHistory.Entry) {
+        val id = entry.trackId
+        if (id.isBlank()) return
+        swipeScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { app.hiddenSongs.hide(id) }
+            }
+            refreshHidden()
+            swipeMessage.value = "Hidden from recommendations for 3 days"
+        }
+    }
+
+    /** Like a track from a recommendation row (the swipe-right gesture). */
+    fun likeEntry(entry: ListeningHistory.Entry) {
+        val id = entry.trackId
+        if (id.isBlank()) return
+        swipeScope.launch {
+            val nowLiked = withContext(Dispatchers.IO) {
+                val already = runCatching { app.likedSongs.isLiked(id) }.getOrDefault(false)
+                if (already) false
+                else runCatching { app.likedSongs.toggle(id, entry.title ?: "Unknown", entry.artist ?: "Unknown", entry.thumbnailUrl) }.getOrDefault(false)
+            }
+            swipeMessage.value = if (nowLiked) "Liked \"${entry.title}\"" else "Already liked \"${entry.title}\""
+        }
+    }
+
+    // Refresh just the "Liked" mix when the like set changes (queue swipe, player,
+    // agent API), so a new like appears without reopening the screen.
+    val likedIds by app.likedSongs.likedIds.collectAsState()
+    LaunchedEffect(likedIds) {
+        val liked = withContext(Dispatchers.IO) {
+            runCatching { app.likedSongs.entries() }.getOrDefault(emptyList())
+        }
+        likedEntries = liked
+            .filter { song -> song.id.isNotBlank() }
+            .map { song ->
+                ListeningHistory.Entry(
+                    trackId = song.id,
+                    completedMs = 0,
+                    timestamp = song.timestamp,
+                    title = song.title,
+                    artist = song.artist,
+                    thumbnailUrl = song.thumbnailUrl
+                )
+            }
+    }
 
     // Load recommendations + home data. Keyed on the preference lists so a live
     // change in Settings (genre chips / artists) refreshes recommendations without
@@ -344,6 +422,9 @@ fun HomeScreen(
             }
             val likedDeferred = async(Dispatchers.IO) {
                 runCatching {
+                    // Re-read on every load so likes made elsewhere (queue swipe,
+                    // player, agent API) are not shown stale until a relaunch.
+                    app.likedSongs.sync()
                     app.likedSongs.entries()
                 }.onSuccess { liked ->
                     likedEntries = liked
@@ -500,12 +581,15 @@ fun HomeScreen(
             }
 
             // knownIds: all history/playlist/queued ids (exclude set)
+            // Temporarily hidden tracks ("not now" for 3 days) are excluded here too,
+            // so they stop being recommended without being permanently disliked.
             val knownIds = withContext(Dispatchers.Default) {
                 val historyIds = historyEntries.map { it.trackId }.filter { it.isNotBlank() }.toSet()
                 val playlistIds = playlists.flatMap { it.songs }.map { it.id }.filter { it.isNotBlank() }.toSet()
                 val queuedSongs = app.queueRepository.load()?.second ?: emptyList()
                 val queuedIds = queuedSongs.map { it.id }.filter { it.isNotBlank() }.toSet()
-                historyIds + playlistIds + queuedIds
+                val hidden = runCatching { app.hiddenSongs.hiddenIds() }.getOrDefault(emptySet())
+                historyIds + playlistIds + queuedIds + hidden
             }
 
             // Set the disliked predicate once per discovery loading cycle (idempotent)
@@ -752,10 +836,30 @@ fun HomeScreen(
         }
     }
 
+    // Register stateful actions for the agent HTTP API (all callbacks now in scope).
+    // rememberUpdatedState keeps the lambdas from capturing the initial empty lists.
+    val agentRecommended by rememberUpdatedState(recommendedEntries)
+    val agentPool by rememberUpdatedState(speedDialPool)
+    DisposableEffect(Unit) {
+        com.cadence.app.agent.AgentRuntime.registerUi(
+            com.cadence.app.agent.AgentRuntime.AgentUi(
+                refreshRecommended = { onRefreshCallback.value() },
+                playRecommended = { playEntryListCallback(agentRecommended) },
+                playSpeedDial = {
+                    agentPool.firstOrNull()?.let { onSpeedDialSongPlay(it) }
+                }
+            )
+        )
+        onDispose {
+            com.cadence.app.agent.AgentRuntime.registerUi(com.cadence.app.agent.AgentRuntime.AgentUi())
+        }
+    }
+
     // ── UI ───────────────────────────────────────────────────────────
 
+    Box(modifier = modifier.fillMaxSize()) {
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -764,9 +868,9 @@ fun HomeScreen(
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Recommended for you", style = MaterialTheme.typography.titleMedium,
                       modifier = Modifier.weight(1f))
-                OutlinedButton(onClick = onRefreshCallback.value, enabled = !loading) {
+                IconButton(onClick = onRefreshCallback.value, enabled = !loading) {
                     Icon(Icons.Default.Refresh, contentDescription = "Refresh recommendations",
-                          modifier = Modifier.size(18.dp))
+                          tint = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -794,9 +898,11 @@ fun HomeScreen(
                           color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
-                items(recommendedTracks, key = { entry -> "rec_${entry.trackId}" }) { entry ->
+                items(recommendedTracks.filterNot { it.trackId in hiddenIds }, key = { entry -> "rec_${entry.trackId}" }) { entry ->
                     RecentPlayedRow(entry = entry,
-                        onClick = { playEntryListCallback(listOf(entry)) })
+                        onClick = { playEntryListCallback(listOf(entry)) },
+                        onLike = { likeEntry(it) },
+                        onHide = { hideEntry(it) })
                 }
             }
         }
@@ -955,15 +1061,24 @@ fun HomeScreen(
                       color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            items(historyEntries.take(8), key = { e -> "history_${e.trackId}_${e.timestamp}" }) { entry ->
+            items(historyEntries.take(8).filterNot { it.trackId in hiddenIds },
+                    key = { e -> "history_${e.trackId}_${e.timestamp}" }) { entry ->
                 RecentPlayedRow(entry = entry,
-                    onClick = { playEntryListCallback(listOf(entry)) })
+                    onClick = { playEntryListCallback(listOf(entry)) },
+                    onLike = { likeEntry(it) },
+                    onHide = { hideEntry(it) })
             }
         }
     }
-}
 
-// ── Preserved composables ────────────────────────────────────────────
+    // Transient swipe feedback (liked / hidden for 3 days).
+    swipeMessage.value?.let { message ->
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            Snackbar(modifier = Modifier.padding(16.dp)) { Text(message) }
+        }
+    }
+    }
+}
 
 @Composable
 private fun RecommendationErrorCard(message: String) {
@@ -1100,9 +1215,82 @@ private fun SpeedDialSongTile(
 @Composable
 private fun RecentPlayedRow(
     entry: ListeningHistory.Entry,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLike: ((ListeningHistory.Entry) -> Unit)? = null,
+    /** Swipe right-to-left: hide from recommendations for a few days. */
+    onHide: ((ListeningHistory.Entry) -> Unit)? = null
 ) {
-    ElevatedCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+    // Swipes are only offered where a row actually supports an action; a row with
+    // no callbacks ("New from your artists") must stay a plain tappable card,
+    // otherwise the reveal animation promises a like/hide that does nothing.
+    val swipeEnabled = onLike != null || onHide != null
+    var swipeOffset by remember { mutableFloatStateOf(0f) }
+    val thresholdPx = with(LocalDensity.current) { 64.dp.toPx() }
+    val progress = (kotlin.math.abs(swipeOffset) / thresholdPx).coerceIn(0f, 1f)
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        // Revealed background: like on the left, hide-for-3-days on the right.
+        if (swipeEnabled && swipeOffset != 0f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (swipeOffset > 0f) {
+                        Icon(
+                            Icons.Default.Favorite,
+                            contentDescription = "Like",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size((20 + 10 * progress).dp).alpha(progress)
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (swipeOffset < 0f) {
+                        Icon(
+                            Icons.Default.DateRange,
+                            contentDescription = "Hide for 3 days",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size((20 + 10 * progress).dp).alpha(progress)
+                        )
+                    }
+                }
+            }
+        }
+
+        ElevatedCard(
+            onClick = onClick,
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { translationX = swipeOffset }
+                .then(
+                    if (swipeEnabled) {
+                        Modifier.pointerInput(Unit) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { swipeOffset = 0f },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    swipeOffset = (swipeOffset + dragAmount).coerceIn(-thresholdPx * 2f, thresholdPx * 2f)
+                                },
+                                onDragEnd = {
+                                    when {
+                                        swipeOffset < -thresholdPx -> onHide?.invoke(entry)
+                                        swipeOffset > thresholdPx -> onLike?.invoke(entry)
+                                    }
+                                    swipeOffset = 0f
+                                },
+                                onDragCancel = { swipeOffset = 0f }
+                            )
+                        }
+                    } else Modifier
+                )
+        ) {
         Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
@@ -1134,6 +1322,7 @@ private fun RecentPlayedRow(
                  contentDescription = "Play ${entry.title ?: "Track"}",
                  tint = MaterialTheme.colorScheme.primary,
                  modifier = Modifier.size(20.dp))
+        }
         }
     }
 }

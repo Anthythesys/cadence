@@ -2,10 +2,13 @@ package com.cadence.app
 
 import android.app.Application
 import android.os.Environment
+import com.cadence.app.agent.AgentHttpServer
+import com.cadence.app.agent.AgentRuntime
 import com.cadence.app.config.SettingsStore
 import com.cadence.app.data.CrashLogRepository
 import com.cadence.app.data.DislikedSongsRepository
 import com.cadence.app.data.DownloadRepository
+import com.cadence.app.data.HiddenSongsRepository
 import com.cadence.app.data.LikedSongsRepository
 import com.cadence.app.data.LyricsRepository
 import com.cadence.app.data.PlaylistRepository
@@ -69,6 +72,16 @@ class CadenceApp : Application(), ImageLoaderFactory {
         updateRepository
         UpdateChecker.checkOnStartup(this)
         startGenreCatalogBackfill()
+        // Local JSON control endpoint for agents (loopback only). The controller
+        // is registered by MainActivity once playback is connected.
+        agentServer = AgentHttpServer { AgentRuntime.handle(it) }.also { it.start() }
+    }
+
+    private var agentServer: AgentHttpServer? = null
+
+    override fun onTerminate() {
+        agentServer?.stop()
+        super.onTerminate()
     }
 
     /**
@@ -166,6 +179,7 @@ class CadenceApp : Application(), ImageLoaderFactory {
     }
     val lyricsRepository: LyricsRepository by lazy { LyricsRepository() }
     val likedSongs: LikedSongsRepository by lazy { LikedSongsRepository(File(fileDir, "liked_songs.json"), json) }
+    val hiddenSongs: HiddenSongsRepository by lazy { HiddenSongsRepository(File(fileDir, "hidden_songs.json"), json) }
     val dislikedSongs: DislikedSongsRepository by lazy { DislikedSongsRepository(File(fileDir, "disliked_songs.json"), json) }
     val searchHistory: SearchHistoryRepository by lazy { SearchHistoryRepository(File(fileDir, "search_history.json"), json) }
     /** Dependency-free, local-only crash log surfaced in Settings → Diagnostics. */

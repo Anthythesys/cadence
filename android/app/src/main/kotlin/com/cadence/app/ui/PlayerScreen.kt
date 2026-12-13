@@ -136,10 +136,15 @@ fun PlayerScreen(
     val isPlaying = controller?.isPlaying
     val connected = controller?.connected
 
+    // Populate the live liked set once the player screen opens (the flow starts empty).
+    LaunchedEffect(Unit) { app.likedSongs.sync() }
+
     // --- Like / dislike state: persisted, keyed by media id and title|artist ---
+    // Collected so a like made from the queue (or the agent API) updates the heart.
+    val likedIds by app.likedSongs.likedIds.collectAsState()
     var isLiked by remember { mutableStateOf(false) }
     var disliked by remember { mutableStateOf(false) }
-    LaunchedEffect(currentMediaId, currentTitle, currentArtist) {
+    LaunchedEffect(currentMediaId, currentTitle, currentArtist, likedIds) {
         val id = currentMediaId
         isLiked = if (id == null) {
             false

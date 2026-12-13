@@ -24,12 +24,19 @@ object SongFilters {
      * - lowercase
      * - collapse whitespace
      * - strip punctuation
+     * - strip punctuation, INCLUDING Unicode (curly quotes, en/em dashes, ...)
+     *   so "90's" and "90s" normalize identically
+     * - strip punctuation, INCLUDING Unicode (curly quotes, en/em dashes) so
+     *   "90's" and "90s" normalize identically
      * - strip common suffixes like "(official video)", "audio", "hd", "lyrics", etc.
      */
     fun normalizeTitle(title: String): String = title
         .lowercase()
         .replace(Regex("\\(?(official|audio|hd|lyrics|video|live|acoustic|remastered?|extended|edit|version)\\s*\\)?"), "")
-        .replace(Regex("[\\p{Punct}&&[^|]]"), "")
+        // Slashes separate genres in playlist titles ("Alternative/Rock"), so they
+        // become spaces; a hyphenated real song ("Alt-Rock") stays a single word.
+        .replace(Regex("[/\\\\]"), " ")
+        .replace(Regex("[^\\p{L}\\p{N}\\s|]"), "")
         .replace(Regex("\\s+"), " ")
         .trim()
 
@@ -38,7 +45,7 @@ object SongFilters {
      */
     fun normalizeArtist(artist: String): String = artist
         .lowercase()
-        .replace(Regex("[\\p{Punct}&&[^|]]"), "")
+        .replace(Regex("[^\\p{L}\\p{N}\\s|]"), "")
         .replace(Regex("\\s+"), " ")
         .trim()
 
@@ -74,34 +81,59 @@ object SongFilters {
      * unrelated words.
      */
     private val AGGREGATOR_PATTERNS = listOf(
+        // ── Explicit compilation / playlist framing ─────────────────
         Regex("\\bcompilations?\\b"),
+        Regex("\\bmegamix\\b"),
         Regex("\\bmixtapes?\\b"),
-        Regex("\\bmegamixes\\b|\\bmegamix\\b"),
-        Regex("\\bmixes\\b|\\bmix\\b"),
-        Regex("\\bnonstop\\b|\\bnon stop\\b"),
+        Regex("\\bmix(?:es)?\\b"),
+        Regex("\\bnonstop\\b|\\bnon[- ]stop\\b"),
         Regex("\\bcontinuous\\b"),
-        Regex("\\bfull albums?\\b|\\bcomplete albums?\\b"),
-        Regex("\\bbest of\\b.*\\b(?:19|20)\\d{2}\\b"), // "Best of Rock 2024" but not "Best of Both Worlds"
+        Regex("\\bfull albums?\\b|\\bcomplete albums?\\b|\\bentire albums?\\b"),
+        Regex("\\b(complete|full|entire)\\s+discograph"),
         Regex("\\bgreatest hits\\b"),
         Regex("\\btop hits\\b"),
-        Regex("\\bhits?\\b.*\\b(?:19|20)\\d{2}\\b"), // "Pop Hits 2026", "Dance Hits 2025"
-        Regex("\\b(?:19|20)\\d{2}\\b.*\\bhits?\\b"), // "2026 Pop Hits"
-        Regex("\\b(?:spotify|apple music|amazon music|youtube music|deezer|tidal)\\b.*\\b(?:hits|mix|compilation|playlist|20\\d{2})\\b"), // brand-curated compilations
-        Regex("\\banthology\\b"),
+        Regex("\\bjukebox\\b"),
         Regex("\\bplaylists?\\b"),
-        Regex("\\bdj sets?\\b|\\bdj mixes\\b|\\bdj mix\\b"),
-        Regex("\\b\\d{1,2}\\s*hours?\\b"),          // "1 hour", "2 hrs"
-        Regex("\\b\\d{2,4}\\s*songs?\\b")           // "100 songs"
+        Regex("\\bcollection\\b"),
+        Regex("\\banthology\\b"),
+        Regex("\\bmedley\\b"),
+
+        // ── "Best/top ... songs|hits|tracks" listicle framing ───────
+        Regex("\\bbest\\b.*\\b(songs?|hits?|tracks|collection|mix|playlist|anthems|bangers)\\b"),
+        Regex("\\bbest of\\b.*\\b(19|20)\\d{2}\\b"),
+        Regex("\\btop\\s*\\d+\\b"),
+        Regex("\\b\\d{1,4}\\s+best\\b"),
+        Regex("\\b(songs?|hits?|anthems|bangers?)\\s+of\\s+(the\\s+)?(\\d{2}s?|\\d{4}s?)\\b"),
+        Regex("\\b\\d{1,3}\\s+[a-z'\\- ]{0,40}\\b(bands?|albums?|artists?|tracks|anthems|runs)\\b"),
+
+        // ── Decade + genre/hits framing ("90s Rock", "2000s Hits") ──
+        Regex("\\b(?:\\d{2}|\\d{4})s\\b.*\\b(hits|songs|anthems|rock|pop|rap|indie|alternative|dance|edm|country|jazz|classical|metal|punk|bollywood|hindi)\\b"),
+        Regex("\\b(hits|songs|anthems|rock|pop|rap|indie|alternative|dance|edm|country|jazz|classical|metal|punk|bollywood|hindi)\\b.*\\b(?:\\d{2}|\\d{4})s\\b"),
+        Regex("\\b(hits|songs|anthems)\\b.*\\b(new|latest|all time|greatest)\\b"),
+
+        // ── Brand-curated + era markers ─────────────────────────────
+        Regex("\\b(spotify|apple music|amazon music|youtube music|deezer|tidal|soundcloud)\\b"),
+        Regex("\\b(19|20)\\d{2}\\b.*\\bhits?\\b"),
+        Regex("\\bhits?\\b.*\\b(19|20)\\d{2}\\b"),
+        Regex("\\b(19|20)\\d{2}\\s+(rock|pop|rap|indie|alternative|dance|edm|hits|songs|anthems|mix)\\b"),
+        Regex("\\b\\d{1,2}\\s*hours?\\b"),
+        Regex("\\b\\d{2,4}\\s*songs?\\b")
     )
 
     /**
      * True when [title] looks like an aggregator/compilation (a mix, "best of",
-     * full album, multi-hour compilation, etc.) rather than a single song.
+     * full album, multi-hour compilation, or an artist-listicle) rather than a
+     * single song.
+     *
+     * The comma rule catches the "Artist A, Artist B, Artist C ..." form, which is
+     * the strongest structural signal and needs no keywords at all.
      */
     fun isAggregatorTitle(title: String): Boolean {
         val normalized = normalizeTitle(title)
         if (normalized.isBlank()) return false
-        return AGGREGATOR_PATTERNS.any { it.containsMatchIn(normalized) }
+        if (AGGREGATOR_PATTERNS.any { it.containsMatchIn(normalized) }) return true
+        // A comma-separated artist list is a playlist header, never a song title.
+        return title.count { it == ',' } >= 3
     }
 
     /**

@@ -168,11 +168,44 @@ class SongFiltersTest {
     }
 
     @Test
+    fun `isAggregatorTitle detects listicle and artist-list aggregators`() {
+        assertTrue(SongFilters.isAggregatorTitle("Top 100 Alternative Rock Songs of the 90s and 2000s"))
+        assertTrue(SongFilters.isAggregatorTitle("Best alternative songs 2000"))
+        assertTrue(SongFilters.isAggregatorTitle("BEST ALTERNATIVE ROCK 2000s Hinder, Simple Plan, Hoobastank, The Calling, Linkin Park, Creed"))
+        assertTrue(SongFilters.isAggregatorTitle("Bollywood New Hit Songs | Hindi Songs | Bollywood Romantic Songs Video Jukebox"))
+        assertTrue(SongFilters.isAggregatorTitle("Top 40 Pop Hits"))
+        assertTrue(SongFilters.isAggregatorTitle("90s Rock Anthems"))
+        assertTrue(SongFilters.isAggregatorTitle("Best New Songs 2025"))
+        assertTrue(SongFilters.isAggregatorTitle("Greatest Hits of the 90s"))
+        // Curly apostrophes and slashes: "90's - 2000's Alternative/Rock"
+        assertTrue(SongFilters.isAggregatorTitle("90\u2019s - 2000\u2019s Alternative/Rock"))
+        // Number-led listicles
+        assertTrue(SongFilters.isAggregatorTitle("10 Epic Christian Alternative Rock Bands"))
+        assertTrue(SongFilters.isAggregatorTitle("10 Christian Alternative Rock Albums Everyone Should Hear!"))
+    }
+
+    @Test
+    fun `normalizeTitle strips unicode punctuation so eras compare equal`() {
+        assertEquals("90s 2000s alternative rock", SongFilters.normalizeTitle("90's - 2000's Alternative/Rock"))
+        assertEquals("bohemian rhapsody", SongFilters.normalizeTitle("Bohemian Rhapsody"))
+        assertEquals("sweet child o mine", SongFilters.normalizeTitle("Sweet Child O\u2019 Mine"))
+    }
+
+    @Test
     fun `isAggregatorTitle leaves real songs alone`() {
         assertFalse(SongFilters.isAggregatorTitle("Bohemian Rhapsody"))
         assertFalse(SongFilters.isAggregatorTitle("Yesterday (Remastered)"))
         assertFalse(SongFilters.isAggregatorTitle("Sweet Child O' Mine"))
         assertFalse(SongFilters.isAggregatorTitle("Best of Both Worlds"))
+        assertFalse(SongFilters.isAggregatorTitle("Song 2"))
+        assertFalse(SongFilters.isAggregatorTitle("Love Song"))
+        assertFalse(SongFilters.isAggregatorTitle("Top of the World"))
+        assertFalse(SongFilters.isAggregatorTitle("1979"))
+        assertFalse(SongFilters.isAggregatorTitle("Video Killed the Radio Star"))
+        assertFalse(SongFilters.isAggregatorTitle("Best I Ever Had"))
+        // A hyphenated compound stays one normalized word, so a real song like
+        // "Happy in The Alt-Rock '90s" is NOT caught (safe direction).
+        assertFalse(SongFilters.isAggregatorTitle("Happy in The Alt-Rock '90s"))
     }
 
     @Test

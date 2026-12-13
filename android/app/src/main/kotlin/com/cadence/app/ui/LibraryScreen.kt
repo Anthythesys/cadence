@@ -9,7 +9,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,18 +27,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
@@ -43,6 +48,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,6 +57,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -61,12 +68,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -85,8 +96,10 @@ import com.cadence.app.source.LocalMusicSource
 import androidx.media3.common.MediaItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * Queue tab: a live view over the persisted queue (playback/QueueRepository).
@@ -109,7 +122,8 @@ fun LibraryScreen(
     controller: PlaybackController?,
     preferredGenres: List<String> = emptyList(),
     preferredArtists: List<String> = emptyList(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenPlayer: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -121,17 +135,26 @@ fun LibraryScreen(
     // mutation goes through the repository's write funnel, so the "Now playing" row tracks
     // the player even while the tab stays composed. Null/empty until the first load below.
     val queueSnapshot by app.queueRepository.queueState.collectAsState()
-    val songs = queueSnapshot?.second ?: emptyList()
-    val currentIndex = queueSnapshot?.let { (state, list) ->
-        if (list.isEmpty()) -1 else state.index.coerceIn(0, list.lastIndex)
-    } ?: -1
+    // A track id can appear twice in the persisted queue after an unusual
+    // remove/restore sequence, and `enqueue` already dedupes by id — so the view
+    // does the same (first occurrence wins). Keeping ids unique also keeps the
+    // LazyColumn keys unique, which would otherwise crash the whole tab.
+    val songs = queueSnapshot?.second?.distinctBy { it.id } ?: emptyList()
+    // The playhead follows the CURRENT track's id rather than the raw index, so
+    // deduping cannot make the "Now playing" row point at the wrong song.
+    val currentSongId = queueSnapshot?.let { (state, list) ->
+        list.getOrNull(state.index)?.id
+    }
+    val currentIndex = if (currentSongId != null) songs.indexOfFirst { it.id == currentSongId } else -1
     var scanning by remember { mutableStateOf(false) }
     var scanMessage by remember { mutableStateOf<String?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var addSongToPlaylist by remember { mutableStateOf<QueuedSong?>(null) }
     var scanTrigger by remember { mutableIntStateOf(0) }
     var scanAfterPermission by remember { mutableStateOf(false) }
-    var removeTarget by remember { mutableStateOf<QueuedSong?>(null) }
+    // Song removed by a row swipe together with the index it occupied, so "Undo" can
+    // put it back exactly where it was.
+    var undoTarget by remember { mutableStateOf<Pair<QueuedSong, Int>?>(null) }
     var playedExpanded by remember { mutableStateOf(false) }
 
     // Bumped after queue mutations (and on ON_RESUME): re-derives the downloads-index and
@@ -215,14 +238,93 @@ fun LibraryScreen(
         refresh()
     }
 
-    LaunchedEffect(removeTarget) {
-        val target = removeTarget ?: return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            runCatching { app.queueRepository.remove(target.id) }
+    /**
+     * Remove [song] from the player's timeline — the source of truth. The service's
+     * persistTimeline() then writes the queue file, keeping the playhead and the
+     * actually-playing song in sync. Falls back to a repo-only removal when the
+     * player is not connected (nothing is playing to desync).
+     */
+    suspend fun removeFromPlayer(song: QueuedSong): Boolean {
+        val ctrl = controller?.controller ?: return false
+        return withContext(Dispatchers.Main) {
+            val index = (0 until ctrl.mediaItemCount).firstOrNull { i ->
+                ctrl.getMediaItemAt(i).mediaId == song.id
+            } ?: return@withContext false
+            runCatching { ctrl.removeMediaItem(index) }.isSuccess
         }
-        removeTarget = null
-        scanMessage = "Removed “${target.title}” from the queue."
-        refresh()
+    }
+
+    // A swiped-away row is undone from a snackbar: dismiss it automatically after 4s.
+    LaunchedEffect(undoTarget) {
+        if (undoTarget == null) return@LaunchedEffect
+        delay(4000)
+        undoTarget = null
+    }
+
+    /** Remove a row after a swipe, remembering its position for the Undo action. */
+    fun requestRemoveWithUndo(song: QueuedSong) {
+        val index = songs.indexOfFirst { it.id == song.id }
+        scope.launch {
+            val removedInPlayer = removeFromPlayer(song)
+            if (!removedInPlayer) {
+                withContext(Dispatchers.IO) {
+                    runCatching { app.queueRepository.remove(song.id) }
+                }
+            }
+            undoTarget = song to index
+            refresh()
+        }
+    }
+
+    /** Re-insert an undone song at its original position, in the player AND the repo. */
+    fun undoRemove(song: QueuedSong, index: Int) {
+        scope.launch {
+            val ctrl = controller?.controller
+            val item = mediaItemFor(song)
+            var restoredInPlayer = false
+            if (ctrl != null && item != null) {
+                withContext(Dispatchers.Main) {
+                    val insertAt = index.coerceIn(0, ctrl.mediaItemCount)
+                    restoredInPlayer = runCatching { ctrl.addMediaItem(insertAt, item) }.isSuccess
+                }
+            }
+            if (!restoredInPlayer) {
+                // Player not connected: fall back to editing the repo directly.
+                withContext(Dispatchers.IO) {
+                    val loaded = runCatching { app.queueRepository.load() }.getOrNull()
+                    if (loaded != null) {
+                        val (state, current) = loaded
+                        if (current.none { it.id == song.id }) {
+                            val insertAt = index.coerceIn(0, current.size)
+                            val restored = current.toMutableList().also { it.add(insertAt, song) }
+                            val newIndex = if (index < state.index) state.index + 1 else state.index
+                            app.queueRepository.save(
+                                state.copy(index = newIndex.coerceIn(0, restored.lastIndex)),
+                                restored
+                            )
+                        }
+                    }
+                }
+            }
+            undoTarget = null
+            refresh()
+        }
+    }
+
+    /**
+     * Likes a swiped-right row. The gesture means "like", not "toggle", so an
+     * already-liked song is left alone (the previous code told the user "Liked"
+     * while actually UNLIKING it, because toggle() removes an existing entry).
+     */
+    fun likeSong(song: QueuedSong) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val already = runCatching { app.likedSongs.isLiked(song.id) }.getOrDefault(false)
+                if (already) false
+                else runCatching { app.likedSongs.toggle(song.id, song.title, song.artist, song.thumbnailUrl) }.getOrDefault(false)
+            }
+            scanMessage = if (result) "Liked \"${song.title}\"" else "Already liked \"${song.title}\""
+        }
     }
 
     /** Clears the persisted queue, stops playback and empties the player's playlist. */
@@ -251,212 +353,370 @@ fun LibraryScreen(
         addSongToPlaylist = song
     }
 
-    fun requestRemove(song: QueuedSong) {
-        removeTarget = song
-    }
-
     fun togglePlayedSection() {
         playedExpanded = !playedExpanded
     }
 
-    /** Toggle the playable-position up/down enabled state for a row. */
-    fun canMoveUp(song: QueuedSong): Boolean = songs.indexOfFirst { it.id == song.id } > 0
+    // ── Free drag-reorder state ─────────────────────────────────────────
+    // The screen owns the list, so rows report their drag here instead of
+    // moving one slot at a time. `dragOrder` is a local optimistic reorder
+    // applied to the rendered list; nothing is persisted until the drop.
+    val listState = rememberLazyListState()
+    var dragQueueIndex by remember { mutableStateOf<Int?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var dragOrder by remember { mutableStateOf<List<QueuedSong>?>(null) }
+    // (from, to) index swaps made during the current drag; replayed on the player.
+    var dragMoves by remember { mutableStateOf<List<Pair<Int, Int>>>(emptyList()) }
 
-    fun canMoveDown(song: QueuedSong): Boolean {
-        val idx = songs.indexOfFirst { it.id == song.id }
-        return idx >= 0 && idx < songs.lastIndex
+    // During a drag the rows render the optimistic order; otherwise the persisted
+    // (deduped) queue. Keys are POSITION-only, so they stay stable while the list
+    // reorders and can never collide (ids may repeat in the underlying data).
+    val displaySongs = dragOrder ?: songs
+    val displayIndex = currentSongId?.let { id -> displaySongs.indexOfFirst { it.id == id } } ?: -1
+    val inRange = displayIndex in 0 until displaySongs.size
+    val nowPlaying = if (inRange) listOf(displaySongs[displayIndex]) else emptyList()
+    val nextUp = if (inRange) displaySongs.drop(displayIndex + 1) else displaySongs
+    val played = if (inRange) displaySongs.take(displayIndex) else emptyList()
+
+    /** LazyColumn key → absolute queue index, rebuilt with the sections. */
+    val rowQueueIndex = remember(displaySongs, displayIndex) {
+        buildMap {
+            if (displayIndex in 0 until displaySongs.size) put("now_$displayIndex", displayIndex)
+            nextUp.forEachIndexed { i, _ -> put("next_${displayIndex + 1 + i}", displayIndex + 1 + i) }
+            played.forEachIndexed { i, _ -> put("played_$i", i) }
+        }
     }
 
-    // ── Section slices derived from the persisted queue index ─────────────────
-    val inRange = currentIndex in 0 until songs.size
-    val nowPlaying = if (inRange) listOf(songs[currentIndex]) else emptyList()
-    val nextUp = if (inRange) songs.drop(currentIndex + 1) else songs
-    val played = if (inRange) songs.take(currentIndex) else emptyList()
+    /** Absolute queue index → LazyColumn key (the reverse lookup the drag needs). */
+    val keyForQueueIndex = remember(displaySongs, displayIndex) {
+        buildMap {
+            if (displayIndex in 0 until displaySongs.size) put(displayIndex, "now_$displayIndex")
+            nextUp.forEachIndexed { i, _ -> put(displayIndex + 1 + i, "next_${displayIndex + 1 + i}") }
+            played.forEachIndexed { i, _ -> put(i, "played_$i") }
+        }
+    }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        item(key = "queue_header") {
-            Column {
-                Text(
-                    text = "Queued tracks (${songs.size})",
-                    style = MaterialTheme.typography.titleMedium
-                )
+    /** Toggle the playable-position up/down enabled state for a row. */
+    fun canMoveUp(song: QueuedSong): Boolean =
+        displaySongs.indexOfFirst { it.id == song.id } > 0
+
+    fun canMoveDown(song: QueuedSong): Boolean {
+        val idx = displaySongs.indexOfFirst { it.id == song.id }
+        return idx >= 0 && idx < displaySongs.lastIndex
+    }
+
+    val startDrag: (Int) -> Unit = { start ->
+        dragQueueIndex = start
+        dragOffsetY = 0f
+        dragOrder = displaySongs
+        // Every swap performed during the drag is recorded and replayed on the
+        // player with moveMediaItem(), which reorders without rebuilding the
+        // timeline (setMediaItems would reset playback and audibly stop it).
+        dragMoves = emptyList()
+    }
+
+    /**
+     * Reports vertical drag travel. The song moves one slot per row of travel in
+     * the direction of the drag, and the leftover travel lifts it over its
+     * neighbour - so the row follows the finger freely and drops where released.
+     * Dragging past the viewport edge scrolls the list.
+     */
+    val moveDrag: (Float) -> Unit = moveDrag@{ delta ->
+        var from = dragQueueIndex ?: return@moveDrag
+        if (from !in displaySongs.indices) return@moveDrag
+        dragOffsetY += delta
+
+        val info = listState.layoutInfo
+        val dragged = info.visibleItemsInfo.firstOrNull { item ->
+            item.key == keyForQueueIndex[from]
+        } ?: return@moveDrag
+
+        // Row pitch = the distance between two adjacent visible rows, which already
+        // includes the list's 8.dp spacing (no Density lookup needed).
+        val step = (info.visibleItemsInfo.getOrNull(1)?.offset ?: (dragged.offset + dragged.size))
+            .minus(info.visibleItemsInfo.getOrNull(0)?.offset ?: dragged.offset).toFloat()
+        if (step <= 0f) return@moveDrag
+        val direction = kotlin.math.sign(dragOffsetY).toInt()
+        if (direction == 0) return@moveDrag
+
+        // Consume the travel in whole rows, so one large MOVE event (or a fast
+        // flick) still advances the song several slots instead of just one.
+        while (kotlin.math.abs(dragOffsetY) >= step) {
+            val to = from + direction
+            if (to !in displaySongs.indices) break
+            val reordered = displaySongs.toMutableList()
+            val moved = reordered.removeAt(from)
+            val movedAgain = moved
+            reordered.add(to, movedAgain)
+            dragOrder = reordered
+            dragMoves = dragMoves + (from to to)
+            dragQueueIndex = to
+            from = to
+            dragOffsetY -= direction * step
+        }
+    }
+
+/**
+     * Applies the drag's recorded swaps to the player without rebuilding the
+     * timeline, so playback never stops. `moveMediaItem` reorders in place;
+     * `setMediaItems` would reset the player and audibly interrupt the song.
+     */
+    val endDrag: () -> Unit = endDrag@{
+        val order = dragOrder ?: return@endDrag
+        val moves = dragMoves
+        val playedId = currentSongId ?: order.getOrNull(displayIndex)?.id
+        val newIndex = order.indexOfFirst { it.id == playedId }.coerceAtLeast(0)
+        dragQueueIndex = null
+        dragOffsetY = 0f
+        dragOrder = null
+        dragMoves = emptyList()
+        if (moves.isEmpty()) return@endDrag
+
+        scope.launch {
+            val ctrl = controller?.controller
+            if (ctrl != null && moves.isNotEmpty()) {
+                // MediaController calls must run on the main thread.
+                withContext(Dispatchers.Main) {
+                    runCatching { moves.forEach { (from, to) -> ctrl.moveMediaItem(from, to) } }
+                }
+            }
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    app.queueRepository.save(
+                        QueueState(index = newIndex.coerceIn(0, order.lastIndex), positionMs = 0L),
+                        order
+                    )
+                }
             }
         }
-
-        if (songs.isEmpty()) {
-            item(key = "queue_empty") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        Icons.Default.List,
-                        contentDescription = null,
-                        modifier = Modifier.size(48.dp),
-                        tint = MaterialTheme.colorScheme.outline
-                    )
-                    Spacer(Modifier.height(12.dp))
+    }
+    // The list fills the tab; the Undo snackbar is overlaid at the bottom.
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item(key = "queue_header") {
+                Column {
                     Text(
-                        text = "Your queue is empty",
+                        text = "Queued tracks (${displaySongs.size})",
                         style = MaterialTheme.typography.titleMedium
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Scan your local library above to add tracks, or pick " +
-                            "recommendations on the Home tab.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-        } else {
-            // ── Now playing ───────────────────────────────────────────────
-            if (nowPlaying.isNotEmpty()) {
-                item(key = "section_now_playing") {
-                    SectionHeader(
-                        title = "Now playing",
-                        subtitle = "Playing now",
-                        accent = true
-                    )
-                }
-                item(key = "now_${nowPlaying[0].id}") {
-                    QueuedSongCard(
-                        song = nowPlaying[0],
-                        thumbnailUrls = thumbnailUrls,
-                        isCurrent = true,
-                        dimmed = false,
-                        canMoveUp = canMoveUp(nowPlaying[0]),
-                        canMoveDown = canMoveDown(nowPlaying[0]),
-                        onAddToPlaylist = { row -> requestAddToPlaylist(row) },
-                        onPlay = { row -> playQueued(row) },
-                        onRemove = { row -> requestRemove(row) },
-                        onMoveUp = { moveQueuedSong(nowPlaying[0].id, scope, app) { refresh() } },
-                        onMoveDown = { moveQueuedSong(nowPlaying[0].id, scope, app, down = true) { refresh() } }
-                    )
                 }
             }
 
-            // ── Next up (queue order preserved) ───────────────────────────
-            if (nextUp.isNotEmpty()) {
-                item(key = "section_next_up") {
-                    SectionHeader(title = "Next up", subtitle = "${nextUp.size} tracks")
+            if (songs.isEmpty()) {
+                item(key = "queue_empty") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            Icons.Default.List,
+                            contentDescription = null,
+                            modifier = Modifier.size(48.dp),
+                            tint = MaterialTheme.colorScheme.outline
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Your queue is empty",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Scan your local library above to add tracks, or pick " +
+                                "recommendations on the Home tab.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
-                items(nextUp, key = { "next_${it.id}" }) { song ->
-                    QueuedSongCard(
-                        song = song,
-                        thumbnailUrls = thumbnailUrls,
-                        isCurrent = false,
-                        dimmed = false,
-                        canMoveUp = canMoveUp(song),
-                        canMoveDown = canMoveDown(song),
-                        onAddToPlaylist = { row -> requestAddToPlaylist(row) },
-                        onPlay = { row -> playQueued(row) },
-                        onRemove = { row -> requestRemove(row) },
-                        onMoveUp = { moveQueuedSong(song.id, scope, app) { refresh() } },
-                        onMoveDown = { moveQueuedSong(song.id, scope, app, down = true) { refresh() } }
-                    )
+            } else {
+                // ── Now playing ───────────────────────────────────────────────
+                if (nowPlaying.isNotEmpty()) {
+                    item(key = "section_now_playing") {
+                        SectionHeader(
+                            title = "Now playing",
+                            accent = true
+                        )
+                    }
+                    // The id alone is not a safe key (a persisted queue can hold the
+                    // same id twice), so the absolute position is part of the key.
+                    item(key = "now_$displayIndex") {
+                        QueuedSongCard(
+                            song = nowPlaying[0],
+                            thumbnailUrls = thumbnailUrls,
+                            isCurrent = true,
+                            dimmed = false,
+                            canMoveUp = canMoveUp(nowPlaying[0]),
+                            canMoveDown = canMoveDown(nowPlaying[0]),
+                            queueIndex = displayIndex,
+                            onAddToPlaylist = { row -> requestAddToPlaylist(row) },
+                            onPlay = { row -> playQueued(row) },
+                            // Cover tap is reserved for the full player (owned by MainActivity).
+                            onOpenPlayer = onOpenPlayer,
+                            onLike = { row -> likeSong(row) },
+                            onRemove = { row -> requestRemoveWithUndo(row) },
+                            isDragging = dragQueueIndex == displayIndex,
+                            dragOffsetY = if (dragQueueIndex == displayIndex) dragOffsetY else 0f,
+                            onDragStart = startDrag,
+                            onDragMove = moveDrag,
+                            onDragEnd = endDrag
+                        )
+                    }
                 }
-            }
 
-            // ── Played (collapsed by default) ─────────────────────────────
-            if (played.isNotEmpty()) {
-                item(key = "section_played") {
-                    SectionHeader(
-                        title = "Played (${played.size})",
-                        subtitle = if (playedExpanded) "Hide" else "Show",
-                        expanded = playedExpanded,
-                        onClick = { togglePlayedSection() }
-                    )
-                }
-                if (playedExpanded) {
-                    items(played, key = { "played_${it.id}" }) { song ->
+                // ── Next up (queue order preserved) ───────────────────────────
+                if (nextUp.isNotEmpty()) {
+                    item(key = "section_next_up") {
+                        SectionHeader(title = "Next up", subtitle = "${nextUp.size} tracks")
+                    }
+                    itemsIndexed(nextUp, key = { i, _ -> "next_${displayIndex + 1 + i}" }) { i, song ->
+                        val queueIndex = displayIndex + 1 + i
                         QueuedSongCard(
                             song = song,
                             thumbnailUrls = thumbnailUrls,
                             isCurrent = false,
-                            dimmed = true,
+                            dimmed = false,
                             canMoveUp = canMoveUp(song),
                             canMoveDown = canMoveDown(song),
+                            queueIndex = queueIndex,
                             onAddToPlaylist = { row -> requestAddToPlaylist(row) },
                             onPlay = { row -> playQueued(row) },
-                            onRemove = { row -> requestRemove(row) },
-                            onMoveUp = { moveQueuedSong(song.id, scope, app) { refresh() } },
-                            onMoveDown = { moveQueuedSong(song.id, scope, app, down = true) { refresh() } }
+                            // Cover tap is reserved for the full player (owned by MainActivity).
+                            onOpenPlayer = onOpenPlayer,
+                            onLike = { row -> likeSong(row) },
+                            onRemove = { row -> requestRemoveWithUndo(row) },
+                            isDragging = dragQueueIndex == queueIndex,
+                            dragOffsetY = if (dragQueueIndex == queueIndex) dragOffsetY else 0f,
+                            onDragStart = startDrag,
+                            onDragMove = moveDrag,
+                            onDragEnd = endDrag
                         )
                     }
                 }
-            }
-        }
 
-        val needsRuntimePermission = Build.VERSION.SDK_INT >= 33 &&
-            context.checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-
-        item(key = "scan_local") {
-            FilledTonalButton(
-                onClick = {
-                    if (needsRuntimePermission) {
-                        permissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
-                    } else {
-                        scanTrigger++
+                // ── Played (collapsed by default) ─────────────────────────────
+                if (played.isNotEmpty()) {
+                    item(key = "section_played") {
+                        SectionHeader(
+                            title = "Played (${played.size})",
+                            subtitle = if (playedExpanded) "Hide" else "Show",
+                            expanded = playedExpanded,
+                            onClick = { togglePlayedSection() }
+                        )
                     }
-                },
-                enabled = !scanning,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (scanning) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(Modifier.size(8.dp))
+                    if (playedExpanded) {
+                        itemsIndexed(played, key = { i, _ -> "played_$i" }) { _, song ->
+                            val queueIndex = played.indexOfFirst { it.id == song.id }
+                            QueuedSongCard(
+                                song = song,
+                                thumbnailUrls = thumbnailUrls,
+                                isCurrent = false,
+                                dimmed = true,
+                                canMoveUp = canMoveUp(song),
+                                canMoveDown = canMoveDown(song),
+                                queueIndex = queueIndex,
+                                onAddToPlaylist = { row -> requestAddToPlaylist(row) },
+                                onPlay = { row -> playQueued(row) },
+                                // Cover tap is reserved for the full player (owned by MainActivity).
+                                onOpenPlayer = onOpenPlayer,
+                                onLike = { row -> likeSong(row) },
+                                onRemove = { row -> requestRemoveWithUndo(row) },
+                                isDragging = dragQueueIndex == queueIndex,
+                                dragOffsetY = if (dragQueueIndex == queueIndex) dragOffsetY else 0f,
+                                onDragStart = startDrag,
+                                onDragMove = moveDrag,
+                                onDragEnd = endDrag
+                            )
+                        }
+                    }
                 }
-                Text(if (scanning) "Scanning local music…" else "Scan local music")
             }
-        }
 
-        scanMessage?.let { message ->
-            item(key = "scan_message") {
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (message.contains("denied", ignoreCase = true) ||
-                        message.contains("failed", ignoreCase = true)
-                    ) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
+            val needsRuntimePermission = Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(Manifest.permission.READ_MEDIA_AUDIO) !=
+                PackageManager.PERMISSION_GRANTED
 
-        item(key = "queue_actions") {
-            Spacer(Modifier.height(8.dp))
-            HorizontalDivider()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.End
-            ) {
-                TextButton(
-                    onClick = { confirmClear = true },
-                    enabled = songs.isNotEmpty()
+            item(key = "scan_local") {
+                FilledTonalButton(
+                    onClick = {
+                        if (needsRuntimePermission) {
+                            permissionLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
+                        } else {
+                            scanTrigger++
+                        }
+                    },
+                    enabled = !scanning,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.size(6.dp))
-                    Text("Clear queue")
+                    if (scanning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.size(8.dp))
+                    }
+                    Text(if (scanning) "Scanning local music…" else "Scan local music")
                 }
+            }
+
+            scanMessage?.let { message ->
+                item(key = "scan_message") {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (message.contains("denied", ignoreCase = true) ||
+                            message.contains("failed", ignoreCase = true)
+                        ) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            item(key = "queue_actions") {
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = { confirmClear = true },
+                        enabled = songs.isNotEmpty()
+                    ) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("Clear queue")
+                    }
+                }
+            }
+        }
+
+        undoTarget?.let { (song, index) ->
+            Snackbar(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(16.dp),
+                action = {
+                    TextButton(onClick = { undoRemove(song, index) }) {
+                        Text("Undo")
+                    }
+                }
+            ) {
+                Text("Removed \"${song.title}\"")
             }
         }
     }
@@ -625,8 +885,9 @@ private fun playQueuedSong(
 }
 
 /**
- * Queued song card with an "Offline" badge (the track has a local file), the
- * now-playing highlight and row actions: play, add to playlist, remove and reorder.
+ * Queued song card with an "Offline" badge and the now-playing highlight. Tap the title
+ * to play, the cover to open the player, and long-press-drag the row to reorder. Swipe
+ * left to remove (with Undo) or right to like; add-to-playlist stays inline.
  */
 @Composable
 private fun QueuedSongCard(
@@ -636,9 +897,20 @@ private fun QueuedSongCard(
     dimmed: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
+    /** Absolute index in the queue, used to drive free drag-reordering. */
+    queueIndex: Int,
     onAddToPlaylist: (QueuedSong) -> Unit,
     onPlay: (QueuedSong) -> Unit = {},
+    onOpenPlayer: () -> Unit = {},
     onRemove: (QueuedSong) -> Unit = {},
+    onLike: (QueuedSong) -> Unit = {},
+    /** True while this row is the one being dragged (lift + shadow + z-order). */
+    isDragging: Boolean = false,
+    /** Vertical follow offset of the dragged row, in pixels. */
+    dragOffsetY: Float = 0f,
+    onDragStart: (Int) -> Unit = {},
+    onDragMove: (Float) -> Unit = {},
+    onDragEnd: () -> Unit = {},
     onMoveUp: () -> Unit = {},
     onMoveDown: () -> Unit = {}
 ) {
@@ -650,103 +922,194 @@ private fun QueuedSongCard(
         isCurrent -> MaterialTheme.colorScheme.primaryContainer
         else -> MaterialTheme.colorScheme.surface
     }
-    ElevatedCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .alpha(if (dimmed) 0.6f else 1f),
-        colors = CardDefaults.elevatedCardColors(containerColor = containerColor)
-    ) {
-        Row(
+    // Kept outside pointerInput so graphicsLayer can follow the horizontal swipe.
+    var swipeOffset by remember { mutableFloatStateOf(0f) }
+
+    // The drag detector lives inside `pointerInput(Unit)`, which never restarts:
+    // without these the block would keep invoking the FIRST composition's
+    // lambdas (and its first `queueIndex`), so a reorder mid-drag would act on
+    // stale data and the wrong row would start moving.
+    val currentIndex by rememberUpdatedState(queueIndex)
+    val dragStart by rememberUpdatedState(onDragStart)
+    val dragMove by rememberUpdatedState(onDragMove)
+    val dragEnd by rememberUpdatedState(onDragEnd)
+    val like by rememberUpdatedState(onLike)
+    val remove by rememberUpdatedState(onRemove)
+
+    // The card slides horizontally; the space it vacates is filled by a layer that
+    // reveals which action the swipe will trigger (like on the left, delete on
+    // the right), fading/scaling in as the gesture approaches the threshold.
+    val swipeThresholdPx = with(LocalDensity.current) { 64.dp.toPx() }
+    val swipeProgress = (kotlin.math.abs(swipeOffset) / swipeThresholdPx).coerceIn(0f, 1f)
+    Box(modifier = Modifier.fillMaxWidth()) {
+        // Revealed background (same footprint as the card).
+        if (swipeOffset != 0f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (swipeOffset > 0f) {
+                        Icon(
+                            Icons.Default.Favorite,
+                            contentDescription = "Like",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size((20 + 10 * swipeProgress).dp)
+                                .alpha(swipeProgress)
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (swipeOffset < 0f) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = "Remove",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier
+                                .size((20 + 10 * swipeProgress).dp)
+                                .alpha(swipeProgress)
+                        )
+                    }
+                }
+            }
+        }
+
+        ElevatedCard(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically
+                .alpha(if (dimmed) 0.6f else 1f)
+                // Lifted above its neighbours while dragged so it visibly "comes off
+                // the list" and is never clipped by the neighbouring rows.
+                .zIndex(if (isDragging) 1f else 0f)
+                .graphicsLayer {
+                    translationY = dragOffsetY
+                    translationX = swipeOffset
+                    // A tiny scale-up plus a shadow reads as "picked up".
+                    val s = if (isDragging) 1.04f else 1f
+                    scaleX = s
+                    scaleY = s
+                    shadowElevation = if (isDragging) 16.dp.toPx() else 0f
+                },
+            elevation = CardDefaults.elevatedCardElevation(
+                defaultElevation = if (isDragging) 8.dp else 1.dp
+            ),
+            colors = CardDefaults.elevatedCardColors(containerColor = containerColor)
         ) {
-            Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center) {
-                // Cover from the queue itself, else the best sighting in the cache.
-                val artworkUrl = Artwork.resolve(song.id, song.thumbnailUrl) { id -> thumbnailUrls[id] }
-                artworkUrl?.let { url ->
-                    AsyncImage(
-                        model = url,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
-                    )
-                }
-                // No icon placeholder — plain colored square when there is no artwork
-            }
-            Spacer(Modifier.size(12.dp))
-            // Guaranteed floor for the title so a narrow (portrait) card can never collapse
-            // the text to zero width; the text ellipsizes instead of disappearing.
-            Column(
+            // Outer wrapper handles horizontal swipes. It must be the PARENT detector:
+            // detectDragGesturesAfterLongPress consumes pointer events in the Initial
+            // pass, which would starve a nested swipe detector. The horizontal detector
+            // only consumes once horizontal slop is passed, so vertical long-press
+            // drags still reach the inner reorder detector.
+            Box(
                 modifier = Modifier
-                    .weight(2f)
-                    .widthIn(min = 120.dp)
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        val threshold = 64.dp.toPx()
+                        detectHorizontalDragGestures(
+                            onDragStart = { swipeOffset = 0f },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                swipeOffset = (swipeOffset + dragAmount).coerceIn(
+                                    -threshold * 2f,
+                                    threshold * 2f
+                                )
+                            },
+                            onDragEnd = {
+                                when {
+                                    swipeOffset < -threshold -> remove(song)
+                                    swipeOffset > threshold -> like(song)
+                                }
+                                swipeOffset = 0f
+                            },
+                            onDragCancel = { swipeOffset = 0f }
+                        )
+                    }
             ) {
-                Text(
-                    text = song.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer
-                    else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = song.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.size(2.dp))
-                Text(
-                    text = mmSs(song.durationMs.toLong()),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                // Badges: offline availability and the now-playing marker
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (isCurrent) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = MaterialTheme.colorScheme.primary
-                        ) {
-                            Text(
-                                text = "Playing",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                // Inner wrapper: long-press drag reorders. The step amount is reported
+                // to the screen (which owns the list), so the row follows the finger
+                // freely and drops wherever it is released.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { dragStart(currentIndex) },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragMove(dragAmount.y)
+                                },
+                                onDragEnd = { dragEnd() },
+                                onDragCancel = { dragEnd() }
                             )
                         }
+                ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { onOpenPlayer() },
+                        contentAlignment = Alignment.Center) {
+                    // Cover from the queue itself, else the best sighting in the cache.
+                    val artworkUrl = Artwork.resolve(song.id, song.thumbnailUrl) { id -> thumbnailUrls[id] }
+                    artworkUrl?.let { url ->
+                        AsyncImage(
+                            model = url,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
+                        )
                     }
+                    // No icon placeholder — plain colored square when there is no artwork
+                }
+                Spacer(Modifier.size(12.dp))
+                // Guaranteed floor for the title so a narrow (portrait) card can never collapse
+                // the text to zero width; the text ellipsizes instead of disappearing.
+                Column(
+                    modifier = Modifier
+                        .weight(2f)
+                        .widthIn(min = 120.dp)
+                ) {
+                    Text(
+                        text = song.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable { onPlay(song) }
+                    )
+                    Text(
+                        text = song.artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.size(2.dp))
+                    Text(
+                        text = mmSs(song.durationMs.toLong()),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    // Offline availability badge only; the current row is highlighted by its color.
                     if (offline) {
                         OfflineBadge()
                     }
                 }
-            }
-            Spacer(Modifier.size(12.dp))
-            // The five row actions (~232 dp) are wider than a portrait card can show at
-            // once, so the cluster scrolls horizontally instead of stealing the width the
-            // title needs: every action stays reachable in portrait and in landscape.
-            Row(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Play this queued track from its own position in the queue
-                IconButton(onClick = { onPlay(song) }) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = "Play",
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                Spacer(Modifier.size(12.dp))
+                // The only remaining inline action; reordering is a long-press drag.
                 IconButton(onClick = { onAddToPlaylist(song) }) {
                     Icon(
                         Icons.Default.Add,
@@ -754,37 +1117,10 @@ private fun QueuedSongCard(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                // Remove from the queue
-                IconButton(onClick = { onRemove(song) }) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = "Remove from queue",
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                // Move up / move down follow the order the user sees
-                IconButton(
-                    onClick = onMoveUp,
-                    enabled = canMoveUp
-                ) {
-                    Icon(
-                        Icons.Default.KeyboardArrowUp,
-                        contentDescription = "Move up",
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onMoveDown,
-                    enabled = canMoveDown
-                ) {
-                    Icon(
-                        Icons.Default.KeyboardArrowDown,
-                        contentDescription = "Move down",
-                        modifier = Modifier.size(18.dp)
-                    )
                 }
             }
         }
+    }
     }
 }
 

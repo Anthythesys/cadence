@@ -61,26 +61,77 @@ class QueueRepository(
     val queueState: StateFlow<Pair<QueueState, List<QueuedSong>>?> = _queueState.asStateFlow()
 
     @Suppress("UNCHECKED_CAST")
+    @Synchronized
     fun load(): Pair<QueueState, List<QueuedSong>>? {
         val f = File(dir, "queue.json")
-        if (!f.exists()) return null
-        val text = f.readText()
-        // The file stores [QueueState, List<QueuedSong>] as a JSON array
-        val jsonArr = json.decodeFromString<List<kotlinx.serialization.json.JsonElement>>(text)
-        if (jsonArr.size < 2) return null
-        val state = json.decodeFromJsonElement(QueueState.serializer(), jsonArr[0])
-        val songs = json.decodeFromJsonElement(ListSerializer(QueuedSong.serializer()), jsonArr[1])
-        _queueState.value = state to songs // successful read: make the queue observable
-        return state to songs
+        if (f.exists()) {
+            val text = runCatching { f.readText() }.getOrNull()
+            if (text != null && text.isNotBlank()) {
+                val parsed = parseQueueDocument(text)
+                if (parsed != null) {
+                    _queueState.value = parsed // successful read: make the queue observable
+                    return parsed
+                }
+                // Unrecoverable: quarantine so a single torn write cannot poison
+                // every later read (and the UI) forever.
+                runCatching { f.renameTo(File(dir, "queue.json.corrupt")) }
+            }
+        }
+        _queueState.value = null
+        return null
     }
 
+    /**
+     * Parses the `[QueueState, List<QueuedSong>]` document.
+     *
+     * Tolerates a torn write (a valid document with a truncated/duplicated tail,
+     * which concurrent savers used to produce) by retrying on the longest
+     * balanced prefix before giving up.
+     */
+    private fun parseQueueDocument(text: String): Pair<QueueState, List<QueuedSong>>? {
+        val candidates = buildList {
+            add(text)
+            // Retry on progressively shorter "]]"-bounded prefixes.
+            var idx = text.lastIndexOf("]]")
+            while (idx > 0) {
+                add(text.substring(0, idx + 2))
+                idx = text.lastIndexOf("]]", idx - 1)
+            }
+        }
+        for (candidate in candidates) {
+            val result = runCatching {
+                val jsonArr = json.decodeFromString<List<kotlinx.serialization.json.JsonElement>>(candidate)
+                if (jsonArr.size < 2) return@runCatching null
+                val state = json.decodeFromJsonElement(QueueState.serializer(), jsonArr[0])
+                val songs = json.decodeFromJsonElement(ListSerializer(QueuedSong.serializer()), jsonArr[1])
+                state to songs
+            }.getOrNull()
+            if (result != null) return result
+        }
+        return null
+    }
+
+    @Synchronized
     fun save(state: QueueState, songs: List<QueuedSong>) {
         val f = File(dir, "queue.json")
         val jsonArr = buildList {
             add(json.encodeToJsonElement(QueueState.serializer(), state))
             add(json.encodeToJsonElement(ListSerializer(QueuedSong.serializer()), songs))
         }
-        f.writeText(json.encodeToString(jsonArr))
+        // Write to a temp file and rename: rename(2) is atomic, so a concurrent or
+        // interrupted write can never leave a half-written/torn queue.json behind.
+        val tmp = File(dir, "queue.json.tmp")
+        try {
+            f.parentFile?.mkdirs()
+            tmp.writeText(json.encodeToString(jsonArr))
+            if (!tmp.renameTo(f)) {
+                // Fallback (rare): some filesystems refuse the rename.
+                tmp.copyTo(f, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Throwable) {
+            // Persistence is best-effort: a full disk must not crash playback.
+        }
         _queueState.value = state to songs // single write funnel: feed the observable queue
     }
 

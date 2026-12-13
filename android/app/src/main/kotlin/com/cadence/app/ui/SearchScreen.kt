@@ -95,6 +95,18 @@ fun SearchScreen(
     /** Filter selected by the type chips. */
     var selectedFilter by remember { mutableStateOf("All") }
 
+    /**
+     * Hits currently visible under the active type chip. Used when a result is
+     * played so the queue starts with the tapped song (priority) and continues
+     * with the other visible results.
+     */
+    val visibleHits: List<SearchHit> = when (selectedFilter) {
+        "Songs" -> hits.orEmpty().filter { it.type == "Song" }
+        "Videos" -> hits.orEmpty().filter { it.type == "Video" }
+        "Playlists" -> hits.orEmpty().filter { it.type == "Playlist" }
+        else -> hits.orEmpty()
+    }
+
     // ── Search history ───────────────────────────────────────────────
     // Kept in a mutable state so the UI recomposes instantly when a query is
     // recorded or removed; disk persistence runs on IO.
@@ -222,6 +234,16 @@ fun SearchScreen(
 
     fun playHit(hit: SearchHit) {
         keyboardController?.hide()
+        // The tapped song leads; the other visible search results follow it in
+        // their on-screen order. Only playable types are queued (no playlists).
+        val ordered = buildList {
+            add(hit)
+            visibleHits.forEach { candidate ->
+                if (candidate.id != hit.id && candidate.type in setOf("Song", "Video")) {
+                    add(candidate)
+                }
+            }
+        }.distinctBy { it.id }
         scope.launch {
             // Persist the played list to the queue repo first (blocking IO), so the
             // queue tab matches what plays. Appending instead would re-save the OLD
@@ -229,17 +251,17 @@ fun SearchScreen(
             withContext(Dispatchers.IO) {
                 runCatching {
                     app.queueRepository.replaceAll(
-                        listOf(
+                        ordered.map { h ->
                             QueuedSong(
-                                id = hit.id,
-                                title = hit.title,
-                                artist = hit.artist,
-                                durationMs = 0,
+                                id = h.id,
+                                title = h.title,
+                                artist = h.artist,
+                                durationMs = h.durationMs,
                                 localUri = null,
                                 needsResolution = true,
                                 source = "youtube"
                             )
-                        ),
+                        },
                         0,
                         0L
                     )
@@ -248,7 +270,7 @@ fun SearchScreen(
             if (controller.connected) {
                 // Controller calls MUST happen on the main thread.
                 withContext(Dispatchers.Main) {
-                    controller.controller?.setMediaItems(listOf(mediaItemFor(hit)))
+                    controller.controller?.setMediaItems(ordered.map { mediaItemFor(it) })
                     controller.controller?.prepare()
                     controller.controller?.play()
                 }

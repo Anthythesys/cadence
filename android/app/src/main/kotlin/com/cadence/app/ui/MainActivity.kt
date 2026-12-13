@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -44,6 +45,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -287,19 +289,23 @@ private fun CadenceScaffold(
 
     DisposableEffect(Unit) {
         controller.connect(context)
-        onDispose { controller.disconnect() }
+        com.cadence.app.agent.AgentRuntime.install(app, controller)
+        onDispose {
+            com.cadence.app.agent.AgentRuntime.install(app, controller)
+            controller.disconnect()
+        }
     }
+
+    // Driven by HomeScreen's Recommended refresh button and the agent API.
+    var refreshSignal by rememberSaveable { mutableIntStateOf(0) }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Cadence") },
                 actions = {
-                    IconButton(onClick = {
-                        // Pop to home and trigger refresh
-                        navController.popBackStack(Route.Home.route, inclusive = false)
-                    }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh recommendations")
+                    IconButton(onClick = { com.cadence.app.update.UpdateChecker.checkNow(app) }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Check for updates")
                     }
                     IconButton(onClick = { showSettings = true }) {
                         Icon(Icons.Default.Settings, contentDescription = "Open settings")
@@ -323,8 +329,8 @@ private fun CadenceScaffold(
                             HomeScreen(
                                 app = app,
                                 controller = controller,
-                                refreshSignal = 0,
-                                onRefresh = {},
+                                refreshSignal = refreshSignal,
+                                onRefresh = { refreshSignal++ },
                                 onOpenQueue = { navController.navigate(Route.Queue.route) },
                                 preferredGenres = preferredGenres,
                                 preferredArtists = preferredArtists
@@ -335,7 +341,8 @@ private fun CadenceScaffold(
                                 app = app,
                                 controller = controller,
                                 preferredGenres = preferredGenres,
-                                preferredArtists = preferredArtists
+                                preferredArtists = preferredArtists,
+                                onOpenPlayer = { showPlayer = true }
                             )
                         }
                         composable(Route.Search.route) {
@@ -399,7 +406,7 @@ private fun BottomNavBar(navController: NavController) {
         Route.Home to Icons.Default.Home,
         Route.Queue to Icons.Default.List,
         Route.Search to Icons.Default.Search,
-        Route.Playlists to Icons.Default.List
+        Route.Playlists to Icons.Default.Star
     )
 
     NavigationBar(modifier = Modifier.fillMaxWidth()) {

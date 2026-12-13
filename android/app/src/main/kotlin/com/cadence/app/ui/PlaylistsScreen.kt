@@ -55,6 +55,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,6 +91,7 @@ import com.cadence.app.recommend.ListeningHistory
 import com.cadence.app.recommend.topGenresFrom
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.runCatching
@@ -122,6 +125,27 @@ fun PlaylistsScreen(
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var showPlaylistSongs by remember { mutableStateOf(false) }
+
+    // Let the agent open a playlist by id or exact name.
+    DisposableEffect(Unit) {
+        com.cadence.app.agent.AgentRuntime.registerUi(
+            com.cadence.app.agent.AgentRuntime.AgentUi(
+                selectPlaylist = { key ->
+                    val match = runBlocking(Dispatchers.IO) {
+                        runCatching { app.playlistRepository.load() }.getOrDefault(emptyList())
+                            .firstOrNull { it.id == key || it.name.equals(key, ignoreCase = true) }
+                    }
+                    if (match != null) {
+                        selectedPlaylistId = match.id
+                        showPlaylistSongs = true
+                    }
+                }
+            )
+        )
+        onDispose {
+            com.cadence.app.agent.AgentRuntime.registerUi(com.cadence.app.agent.AgentRuntime.AgentUi())
+        }
+    }
     // Detail views that REPLACE the list: a smart mix, or one of the two
     // synthetic playlists (Downloads / History) that used to be nav tabs.
     var openMixId by remember { mutableStateOf<String?>(null) }
@@ -204,7 +228,11 @@ fun PlaylistsScreen(
         val loaded = withContext(Dispatchers.IO) {
             val history = runCatching { app.history.recentEntries(20).distinctBy { it.trackId } }
                 .getOrDefault(emptyList())
-            val liked = runCatching { app.likedSongs.entries() }
+            val liked = runCatching {
+                // Re-read so likes made elsewhere are not stale until a relaunch.
+                app.likedSongs.sync()
+                app.likedSongs.entries()
+            }
                 .getOrDefault(emptyList())
                 .filter { song -> song.id.isNotBlank() }
                 .map { song ->
@@ -221,6 +249,27 @@ fun PlaylistsScreen(
         }
         mixHistory = loaded.first
         likedEntries = loaded.second
+    }
+
+    // Refresh just the "Liked" mix when the like set changes (queue swipe, player,
+    // agent API), so a new like appears without reopening the screen.
+    val likedIds by app.likedSongs.likedIds.collectAsState()
+    LaunchedEffect(likedIds) {
+        val liked = withContext(Dispatchers.IO) {
+            runCatching { app.likedSongs.entries() }.getOrDefault(emptyList())
+                .filter { song -> song.id.isNotBlank() }
+                .map { song ->
+                    ListeningHistory.Entry(
+                        trackId = song.id,
+                        completedMs = 0,
+                        timestamp = song.timestamp,
+                        title = song.title,
+                        artist = song.artist,
+                        thumbnailUrl = song.thumbnailUrl
+                    )
+                }
+        }
+        likedEntries = liked
     }
 
     // Discovery-driven smart mixes (Discover Weekly, Daily Mix 1/2) from DiscoveryRepository.

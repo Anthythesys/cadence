@@ -1,6 +1,9 @@
 package com.cadence.app.data
 
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -38,6 +41,20 @@ class LikedSongsRepository(
     private val file: File,
     private val json: Json = Json { ignoreUnknownKeys = true }
 ) {
+    /**
+     * Live set of liked ids.
+     *
+     * Likes can be written from several places (queue swipe, player, agent API) and
+     * each screen used to read the file ONCE, so a like made elsewhere never showed
+     * up until the tab was reopened. Emitting after every mutation fixes that.
+     */
+    private val _likedIds = MutableStateFlow<Set<String>>(emptySet())
+    val likedIds: StateFlow<Set<String>> = _likedIds.asStateFlow()
+
+    /** (Re)reads the file into [likedIds]; cheap, safe to call from any thread. */
+    fun sync() {
+        _likedIds.value = entries().mapTo(LinkedHashSet()) { it.id }
+    }
 
     /** All liked songs, newest like first. Empty when nothing is stored. */
     fun entries(): List<LikedSong> =
@@ -75,6 +92,7 @@ class LikedSongsRepository(
                 timestamp = currentStamp
             )
             write(current + entry)
+            sync()
             true
         }
     }
@@ -84,11 +102,13 @@ class LikedSongsRepository(
         val current = entries()
         if (current.none { it.id == id }) return
         write(current.filterNot { it.id == id })
+        sync()
     }
 
     /** Drops every liked song (deletes the file). */
     fun clear() {
         file.delete()
+        _likedIds.value = emptySet()
     }
 
     // ---- pure helpers (unit-testable without touching the filesystem) ----

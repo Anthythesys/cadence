@@ -84,6 +84,36 @@ class QueueRepositoryTest {
     }
 
     @Test
+    fun `load recovers from a torn write instead of throwing`() {
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+        val repo = QueueRepository(tmpDir, json())
+        val song = QueuedSong(id = "yt1", title = "T", artist = "A", durationMs = 0, localUri = null, needsResolution = true)
+        repo.save(QueueState(index = 0, positionMs = 0L), listOf(song))
+
+        // Simulate the interleaved write the old non-atomic save() could produce.
+        val raw = File(tmpDir, "queue.json").readText()
+        File(tmpDir, "queue.json").writeText(raw + "esolution\":true}]]")
+
+        val loaded = repo.load()
+        assertEquals(1, loaded?.second?.size, "the leading complete document must still load")
+        assertEquals("yt1", loaded?.second?.first()?.id)
+    }
+
+    @Test
+    fun `load quarantines an unparseable queue file`() {
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+        val repo = QueueRepository(tmpDir, json())
+        repo.save(QueueState(index = 0, positionMs = 0L), listOf(QueuedSong("yt1", "T", "A", 0, null, true)))
+        File(tmpDir, "queue.json").writeText("{not json at all]]")
+
+        // Must not throw, and must leave a recoverable state for the next save.
+        assertEquals(null, repo.load())
+        assertTrue(File(tmpDir, "queue.json.corrupt").exists(), "the bad file is quarantined")
+    }
+
+    @Test
     fun `clear deletes the persistent file`() {
         tmpDir.deleteRecursively()
         tmpDir.mkdirs()
