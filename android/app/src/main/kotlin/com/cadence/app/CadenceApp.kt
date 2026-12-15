@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Environment
 import com.cadence.app.agent.AgentHttpServer
 import com.cadence.app.agent.AgentRuntime
+import com.cadence.app.config.AppSettings
 import com.cadence.app.config.SettingsStore
 import com.cadence.app.data.CrashLogRepository
 import com.cadence.app.data.DislikedSongsRepository
@@ -73,10 +74,38 @@ class CadenceApp : Application(), ImageLoaderFactory {
         updateRepository
         UpdateChecker.checkOnStartup(this)
         startGenreCatalogBackfill()
-        // Local JSON control endpoint for agents (loopback only). The controller
-        // is registered by MainActivity once playback is connected.
-        agentServer = AgentHttpServer { AgentRuntime.handle(it) }.also { it.start() }
+        syncAgentServer()
     }
+
+    /**
+     * Starts or stops the agent HTTP endpoint to match the user's setting.
+     *
+     * The server is OFF unless the user explicitly enables it (Settings →
+     * Automation), and it always requires the shared token. Loopback is not
+     * isolated between apps, so an always-on unauthenticated endpoint would let
+     * any installed app drive playback and the updater — and it is the pattern
+     * app scanners flag as potentially harmful.
+     */
+    fun syncAgentServer() {
+        val settings = runCatching {
+            SettingsStore.load(getSharedPreferences("com.cadence.app.prefs", MODE_PRIVATE))
+        }.getOrNull() ?: AppSettings()
+        val shouldRun = settings.agentApiEnabled && settings.agentApiToken.isNotBlank()
+        if (shouldRun) {
+            if (agentServer?.isRunning() != true) {
+                agentServer?.stop()
+                agentServer = AgentHttpServer(token = settings.agentApiToken) {
+                    AgentRuntime.handle(it)
+                }.also { it.start() }
+            }
+        } else {
+            agentServer?.stop()
+            agentServer = null
+        }
+    }
+
+    /** True while the agent endpoint is listening. */
+    fun isAgentServerRunning(): Boolean = agentServer?.isRunning() == true
 
     private var agentServer: AgentHttpServer? = null
 

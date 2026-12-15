@@ -4,8 +4,12 @@ Cadence exposes a local HTTP JSON endpoint so an agent can drive and inspect the
 
 ## Setup
 
+The endpoint is **off by default** and token-gated, so no other app on the device can drive Cadence unless you turn it on:
+
+1. Open **Settings → Automation** and enable **Allow automation**. A token is generated automatically (shown there, with Copy and Regenerate).
+2. Forward a host port and check the always-open `/ping`:
+
 ```bash
-# Forward a host port to the app's port
 adb -s <serial> forward tcp:8765 tcp:8765
 
 # Ping
@@ -13,11 +17,13 @@ curl -s http://127.0.0.1:8765/ping
 # {"ok":true,"action":"ping","message":"ok","data":{},"items":[]}
 ```
 
-Send commands as a JSON `POST` to `/command`:
+3. Send commands as a JSON `POST` to `/command`, including the token in the `X-Cadence-Token` header.
+   A missing or wrong token returns HTTP `401` with `{"ok":false,"action":"unauthorized",...}`:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8765/command \
   -H 'Content-Type: application/json' \
+  -H "X-Cadence-Token: $TOKEN" \
   -d '{"action":"play_song","id":"dQw4w9WgXcQ","title":"Never Gonna Give You Up","artist":"Rick Astley"}'
 ```
 

@@ -113,6 +113,9 @@ class MainActivity : ComponentActivity() {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
                             com.cadence.app.update.UpdateChecker.onResume(app)
+                            // Keep the agent endpoint in sync if the setting changed
+                            // (or the process was restarted since it was toggled).
+                            app.syncAgentServer()
                         }
                     }
                     lifecycle.addObserver(observer)

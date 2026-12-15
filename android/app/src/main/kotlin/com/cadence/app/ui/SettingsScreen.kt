@@ -2,6 +2,8 @@
 
 package com.cadence.app.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -65,6 +67,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -339,6 +342,55 @@ fun SettingsScreen(
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 SettingQualityRow(selected = settings.audioQuality) {
                     persist(settings.copy(audioQuality = it))
+                }
+            }
+        }
+
+        item {
+            SectionHeader("Automation")
+        }
+        item {
+            SettingsCard {
+                // Off by default: enabling it opens a loopback HTTP port that a
+                // local agent can drive with JSON, gated by the token below.
+                SettingSwitchRow(
+                    label = "Allow automation",
+                    subtitle = if (settings.agentApiEnabled) {
+                        "Agent control is listening on 127.0.0.1:8765"
+                    } else {
+                        "Off — a local agent can drive playback and the app"
+                    },
+                    checked = settings.agentApiEnabled
+                ) { on ->
+                    val settings2 = settings.copy(agentApiEnabled = on)
+                    // Generate a token on first enable so the endpoint is never
+                    // unauthenticated.
+                    val withToken = if (on && settings2.agentApiToken.isBlank()) {
+                        settings2.copy(agentApiToken = java.util.UUID.randomUUID().toString().take(32))
+                    } else {
+                        settings2
+                    }
+                    persist(withToken)
+                    app.syncAgentServer()
+                }
+                if (settings.agentApiEnabled) {
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    AutomationTokenRow(
+                        token = settings.agentApiToken,
+                        onCopy = { value ->
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Cadence agent token", value))
+                            scope.launch { snackbarHostState.showSnackbar("Token copied") }
+                        },
+                        onRegenerate = {
+                            persist(
+                                settings.copy(
+                                    agentApiToken = java.util.UUID.randomUUID().toString().take(32)
+                                )
+                            )
+                            app.syncAgentServer()
+                        }
+                    )
                 }
             }
         }
@@ -781,6 +833,46 @@ private fun SettingSwitchRow(
         }
         Spacer(Modifier.size(12.dp))
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/**
+ * Shows the agent-API token with a copy action and a regenerate button.
+ * The token is a shared secret: an agent must send it as `X-Cadence-Token`.
+ */
+@Composable
+private fun AutomationTokenRow(
+    token: String,
+    onCopy: (String) -> Unit,
+    onRegenerate: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        Text(
+            text = "Access token",
+            style = MaterialTheme.typography.titleSmall
+        )
+        Text(
+            text = token.ifBlank { "—" },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "Send it as the X-Cadence-Token header. Keep it private.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.size(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { onCopy(token) },
+                enabled = token.isNotBlank()
+            ) { Text("Copy") }
+            TextButton(onClick = onRegenerate) {
+                Text("Regenerate")
+            }
+        }
     }
 }
 

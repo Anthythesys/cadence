@@ -32,7 +32,16 @@ data class AppSettings(
     // --- Appearance override ---
     // "#RRGGBB" hex of a user-picked secondary colour, or null to keep the theme default.
     // Null by default so older pref blobs (which never wrote the key) load unchanged.
-    val secondaryColorHex: String? = null
+    val secondaryColorHex: String? = null,
+    // --- Automation (agent control API) ---
+    // OFF by default: while on, the app opens a loopback HTTP port that a local
+    // agent can drive with JSON. Left on by default the port is unauthenticated
+    // control of playback + the updater for any app on the device, and it is the
+    // pattern Play Protect flags as potentially harmful.
+    val agentApiEnabled: Boolean = false,
+    // Shared secret for the agent API. Empty means "generate one" (shown in
+    // Settings next to the toggle); requests must send it as X-Cadence-Token.
+    val agentApiToken: String = ""
 )
 
 private const val KEY_SETTINGS = "com.cadence.app.settings"

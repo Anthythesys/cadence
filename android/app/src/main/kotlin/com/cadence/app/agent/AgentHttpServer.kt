@@ -18,6 +18,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - `GET /ping` → `{ "ok": true, "action": "ping" }`
  * - `POST /command` with a JSON [AgentCommand] body → [AgentResponse] JSON
  *
+ * Security: the port is only opened when the user explicitly enables the agent
+ * API in Settings, and every request must carry the shared token in the
+ * `X-Cadence-Token` header. Loopback is NOT isolated between apps on Android,
+ * so without the token any installed app could drive playback and the updater.
+ *
  * Requests are read on a single background thread; [dispatch] is expected to
  * marshal player/UI work onto the main thread itself. The server never throws
  * out of its loop: a malformed request yields a JSON error response.
@@ -25,6 +30,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class AgentHttpServer(
     private val port: Int = DEFAULT_PORT,
     private val json: Json = Json { ignoreUnknownKeys = true },
+    /** Shared secret required on every request (see [TOKEN_HEADER]). */
+    private val token: String = "",
     private val dispatch: (AgentCommand) -> AgentResponse
 ) {
     private val running = AtomicBoolean(false)
@@ -61,6 +68,9 @@ class AgentHttpServer(
         }, "cadence-agent-http").apply { isDaemon = true; start() }
     }
 
+    /** True while the accept loop is live. */
+    fun isRunning(): Boolean = running.get()
+
     fun stop() {
         running.set(false)
         try { serverSocket?.close() } catch (_: Throwable) {}
@@ -91,11 +101,19 @@ class AgentHttpServer(
                     line = reader.readLine()
                 }
 
+                var statusCode = 200
                 val response = when {
                     method == "GET" && path.startsWith("/ping") ->
                         AgentResponse.success("ping", "ok")
 
                     method == "POST" && path.startsWith("/command") -> {
+                        // Auth: the token must match exactly. A wrong/missing token
+                        // gets 401 and never reaches the dispatcher.
+                        val presented = headers[TOKEN_HEADER.lowercase()]
+                        if (token.isNotEmpty() && presented != token) {
+                            statusCode = 401
+                            AgentResponse.error("unauthorized", "missing or invalid token")
+                        } else {
                         val length = headers["content-length"]?.toIntOrNull() ?: 0
                         val body = CharArray(length).let { buf ->
                             var read = 0
@@ -112,6 +130,7 @@ class AgentHttpServer(
                         } catch (e: Throwable) {
                             AgentResponse.error("command", "invalid JSON: ${e.message}")
                         }
+                        }
                     }
 
                     else -> AgentResponse.error("unknown", "unknown endpoint: $method $path")
@@ -121,7 +140,7 @@ class AgentHttpServer(
                 val bytes = payload.toByteArray(Charsets.UTF_8)
                 val out = socket.getOutputStream()
                 val header = (
-                    "HTTP/1.1 200 OK\r\n" +
+                    "HTTP/1.1 $statusCode\r\n" +
                         "Content-Type: application/json; charset=utf-8\r\n" +
                         "Content-Length: ${bytes.size}\r\n" +
                         "Connection: close\r\n" +
@@ -138,6 +157,8 @@ class AgentHttpServer(
 
     companion object {
         const val DEFAULT_PORT = 8765
+        /** Header an agent sends the shared secret in. */
+        const val TOKEN_HEADER = "X-Cadence-Token"
         private const val TAG = "AgentHttpServer"
     }
 }
