@@ -851,7 +851,13 @@ fun HomeScreen(
             )
         )
         onDispose {
-            com.cadence.app.agent.AgentRuntime.registerUi(com.cadence.app.agent.AgentRuntime.AgentUi())
+            com.cadence.app.agent.AgentRuntime.unregisterUi(
+                com.cadence.app.agent.AgentRuntime.AgentUi(
+                    refreshRecommended = {},
+                    playRecommended = {},
+                    playSpeedDial = {}
+                )
+            )
         }
     }
 

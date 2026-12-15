@@ -46,6 +46,7 @@ Every response is `{ "ok": bool, "action": ..., "message": ..., "data": {...}, "
 | `move_song` | `id`, `index` | reorders a queued song to an absolute position **without interrupting playback** |
 | `hide_song` | `id` | hides a track from recommendations for 3 days (`value` may set days) |
 | `list_hidden` | — | lists the ids currently hidden from recommendations |
+| `preview_song` | `id`, `title?`, `artist?` | opens the player as a **read-only preview** — metadata only, playback unchanged |
 
 ### Discovery / speed dial / updates
 | action | fields | effect |

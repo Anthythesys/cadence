@@ -87,6 +87,7 @@ object AgentActions {
     const val MOVE_SONG = "move_song"
     const val HIDE_SONG = "hide_song"
     const val LIST_HIDDEN = "list_hidden"
+    const val PREVIEW_SONG = "preview_song"
 
     const val CHECK_QUEUE = "check_queue"
     const val SEARCH = "search"
@@ -96,6 +97,6 @@ object AgentActions {
         HELP, STATE, PLAY_SONG, NEXT, PREVIOUS, RESTART, SEEK, PAUSE, RESUME,
         SELECT_PLAYLIST, READ_PLAYLIST, LIST_PLAYLISTS,
         PLAY_RECOMMENDED, PLAY_SPEED_DIAL, REFRESH_RECOMMENDED,
-        REMOVE_SONG, LIKE_SONG, MOVE_SONG, HIDE_SONG, LIST_HIDDEN, CHECK_QUEUE, SEARCH, CHECK_UPDATES
+        REMOVE_SONG, LIKE_SONG, MOVE_SONG, HIDE_SONG, LIST_HIDDEN, PREVIEW_SONG, CHECK_QUEUE, SEARCH, CHECK_UPDATES
     )
 }

@@ -64,6 +64,7 @@ import com.cadence.app.CadenceApp
 import com.cadence.app.config.AppSettings
 import com.cadence.app.config.SettingsStore
 import com.cadence.app.playback.PlaybackController
+import com.cadence.app.playback.buildMediaItem
 import com.cadence.app.ui.SpotifyAuth
 import com.cadence.app.update.UpdateBanner
 import kotlinx.coroutines.flow.Flow
@@ -282,6 +283,8 @@ private fun CadenceScaffold(
 ) {
     val navController = rememberNavController()
     var showPlayer by rememberSaveable { mutableStateOf(false) }
+    // Song the player is previewing (opened from a queue cover) instead of playing.
+    var playerPreview by remember { mutableStateOf<PlayerPreview?>(null) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -290,6 +293,12 @@ private fun CadenceScaffold(
     DisposableEffect(Unit) {
         controller.connect(context)
         com.cadence.app.agent.AgentRuntime.install(app, controller)
+        // Let the agent open the player as a read-only preview of any song.
+        com.cadence.app.agent.AgentRuntime.registerUi(
+            com.cadence.app.agent.AgentRuntime.AgentUi(
+                openPlayerPreview = { p -> playerPreview = p }
+            )
+        )
         onDispose {
             com.cadence.app.agent.AgentRuntime.install(app, controller)
             controller.disconnect()
@@ -342,7 +351,16 @@ private fun CadenceScaffold(
                                 controller = controller,
                                 preferredGenres = preferredGenres,
                                 preferredArtists = preferredArtists,
-                                onOpenPlayer = { showPlayer = true }
+                                onOpenPlayer = { showPlayer = true },
+                                onPreviewSong = { song ->
+                                    playerPreview = PlayerPreview(
+                                        id = song.id,
+                                        title = song.title,
+                                        artist = song.artist,
+                                        durationMs = if (song.durationMs > 0) song.durationMs.toLong() else null,
+                                        source = "queue"
+                                    )
+                                }
                             )
                         }
                         composable(Route.Search.route) {
@@ -378,12 +396,29 @@ private fun CadenceScaffold(
         }
     }
 
-    if (showPlayer) {
+    if (showPlayer || playerPreview != null) {
         PlayerScreen(
             app = app,
             controller = controller,
-            onClose = { showPlayer = false },
-            onOpenQueue = { showPlayer = false; navController.navigate(Route.Queue.route) }
+            onClose = {
+                showPlayer = false
+                playerPreview = null
+            },
+            onOpenQueue = {
+                showPlayer = false
+                playerPreview = null
+                navController.navigate(Route.Queue.route)
+            },
+            preview = playerPreview,
+            onPlayPreview = { p ->
+                playerPreview = null
+                controller.controller?.let { ctrl ->
+                    val item = buildMediaItem(p.id, p.title, p.artist, null)
+                    ctrl.setMediaItems(listOf(item))
+                    ctrl.prepare()
+                    ctrl.play()
+                }
+            }
         )
     }
 

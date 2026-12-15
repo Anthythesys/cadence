@@ -123,16 +123,26 @@ fun PlayerScreen(
     app: CadenceApp,
     controller: PlaybackController?,
     onClose: () -> Unit,
-    onOpenQueue: () -> Unit = {}
+    onOpenQueue: () -> Unit = {},
+    /**
+     * When set, the screen previews this song instead of the playing one: the
+     * metadata comes from [PlayerPreview], likes/dislikes apply to it, and the
+     * transport controls keep acting on whatever is actually playing.
+     */
+    preview: PlayerPreview? = null,
+    /** Starts the previewed song for real (used by the big play button). */
+    onPlayPreview: (PlayerPreview) -> Unit = {}
 ) {
     BackHandler { onClose() }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val currentTitle = controller?.currentTitle
-    val currentArtist = controller?.currentArtist
-    val currentArtworkUri = controller?.currentArtworkUri
-    val currentMediaId = controller?.currentMediaId
+    // In preview mode the shown metadata is the preview's, not the player's.
+    val previewing = preview != null
+    val currentTitle = preview?.title ?: controller?.currentTitle
+    val currentArtist = preview?.artist ?: controller?.currentArtist
+    val currentArtworkUri = preview?.artworkUri?.toString() ?: controller?.currentArtworkUri
+    val currentMediaId = preview?.id ?: controller?.currentMediaId
     val isPlaying = controller?.isPlaying
     val connected = controller?.connected
 
@@ -307,7 +317,9 @@ fun PlayerScreen(
                         lyricsResult = lyricsResult,
                         onToggleLyrics = { showLyrics = !showLyrics },
                         titleMaxLines = 2,
-                        onOpenQueue = onOpenQueue
+                        onOpenQueue = onOpenQueue,
+                        isPreview = previewing,
+                        onPlayPreview = { preview?.let(onPlayPreview) }
                     )
                 }
             }
@@ -367,7 +379,9 @@ fun PlayerScreen(
                     lyricsResult = lyricsResult,
                     onToggleLyrics = { showLyrics = !showLyrics },
                     titleMaxLines = 1,
-                    onOpenQueue = onOpenQueue
+                    onOpenQueue = onOpenQueue,
+                    isPreview = previewing,
+                    onPlayPreview = { preview?.let(onPlayPreview) }
                 )
             }
         }
@@ -388,7 +402,9 @@ fun PlayerScreen(
 @Composable
 private fun PositionSlider(
     controller: PlaybackController?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** True while previewing: the position belongs to the playing song, so seeking is off. */
+    seekDisabled: Boolean = false
 ) {
     val currentPositionMs = controller?.currentPositionMs
     val durationMs = controller?.durationMs
@@ -400,9 +416,13 @@ private fun PositionSlider(
                 val ms = (fraction * (durationMs ?: 0)).toLong()
                 controller?.seekTo(ms)
             },
+            enabled = !seekDisabled,
             modifier = modifier.fillMaxWidth(),
             colors = SliderDefaults.colors(
                 thumbColor = MaterialTheme.colorScheme.primary,
+                disabledThumbColor = MaterialTheme.colorScheme.outline,
+                disabledActiveTrackColor = MaterialTheme.colorScheme.outlineVariant,
+                disabledInactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
             )
         )
     }
@@ -569,13 +589,31 @@ private fun PlayerContent(
     lyricsResult: LyricsResult?,
     onToggleLyrics: () -> Unit,
     titleMaxLines: Int,
-    onOpenQueue: () -> Unit = {}
+    onOpenQueue: () -> Unit = {},
+    /** Renders the "Preview" chip and disables seeking. */
+    isPreview: Boolean = false,
+    /** Non-null while previewing: starts the previewed song for real. */
+    onPlayPreview: (() -> Unit)? = null
 ) {
     // Title and artist
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.Start
     ) {
+        if (isPreview) {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Text(
+                    text = "Preview",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         Text(
             text = currentTitle ?: "Unknown track",
             style = MaterialTheme.typography.headlineMedium,
@@ -599,7 +637,7 @@ private fun PlayerContent(
     )
 
     // Seek bar - isolated recomposition
-    PositionSlider(controller = controller)
+    PositionSlider(controller = controller, seekDisabled = isPreview)
 
     // Controls row: like / previous / play-pause / next / shuffle / repeat / overflow
     Row(
@@ -631,10 +669,18 @@ private fun PlayerContent(
                 }
             )
         }
-        IconButton(onClick = { if (isPlaying == true) controller?.pause() else controller?.play() }) {
+        // In preview mode the play button starts the previewed song instead of
+        // resuming whatever is playing.
+        IconButton(
+            onClick = {
+                if (onPlayPreview != null) onPlayPreview()
+                else if (isPlaying == true) controller?.pause()
+                else controller?.play()
+            }
+        ) {
             Icon(
-                if (isPlaying == true) CadenceIcons.Pause else Icons.Default.PlayArrow,
-                contentDescription = if (isPlaying == true) "Pause" else "Play",
+                if (onPlayPreview != null || isPlaying != true) Icons.Default.PlayArrow else CadenceIcons.Pause,
+                contentDescription = if (onPlayPreview != null) "Play preview" else if (isPlaying == true) "Pause" else "Play",
                 tint = MaterialTheme.colorScheme.primary
             )
         }

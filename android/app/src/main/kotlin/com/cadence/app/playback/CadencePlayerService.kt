@@ -119,6 +119,9 @@ class CadencePlayerService : MediaLibraryService() {
     // Real-time queue index & position kept in sync with the player timeline.
     private var queueIndex = 0
     private var queuePositionMs = 0L
+
+    /** Previous live timeline ids, used to detect user removals. */
+    private var lastTimelineIds: Set<String>? = null
     private var playlistItemCount = 0
 
     private val playerListener = object : Player.Listener {
@@ -164,6 +167,9 @@ class CadencePlayerService : MediaLibraryService() {
         // Any caller (Controller / library screen) that hands the player a new playlist
         // updates the timeline; keep the persisted queue's index and artwork in sync with it.
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            // Diff the timeline to see which tracks the user just removed, so
+            // auto-queue does not immediately add them straight back.
+            recordRemovedTracks()
             player?.let { exoPlayer ->
                 val currentItem = exoPlayer.currentMediaItem
                 if (currentItem != null) {
@@ -391,6 +397,28 @@ class CadencePlayerService : MediaLibraryService() {
      * serviceScope (Dispatchers.IO), then the resulting media items are appended on
      * the main thread. Preserves live-id dedupe, blank-id filtering, and convergence.
      */
+    /**
+     * Remembers the tracks that just disappeared from the timeline.
+     *
+     * Media3 reports no "item removed" callback, so the previous id list is diffed
+     * against the live one. A shrink is always a user removal (auto-queue only
+     * appends, playback never deletes), which is exactly what we want to suppress.
+     */
+    private fun recordRemovedTracks() {
+        val exoPlayer = player ?: return
+        val current = (0 until exoPlayer.mediaItemCount)
+            .mapNotNull { exoPlayer.getMediaItemAt(it).mediaId }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val previous = lastTimelineIds
+        if (previous != null && current.size < previous.size) {
+            val app = CadenceApp.getInstance(this) ?: return
+            val removed = previous - current
+            removed.forEach { id -> app.suppressedTracks.suppress(id) }
+        }
+        lastTimelineIds = current
+    }
+
     private fun attemptAutoQueue() {
         if (settings?.autoQueueEnabled != true) return
         val player = this.player ?: return
@@ -413,6 +441,11 @@ class CadencePlayerService : MediaLibraryService() {
         // The actual suspend work (search + mix) runs in serviceScope on IO.
         serviceScope.launch {
             val app = CadenceApp.getInstance(this@CadencePlayerService) ?: return@launch
+
+            // Songs the user removed from the queue on purpose must not be auto-queued
+            // again for a while; without this they reappear within seconds.
+            val suppressedIds = runCatching { app.suppressedTracks.suppressedIds() }
+                .getOrDefault(emptySet())
 
             // Build playedTracks from history + playlist songs, mapped to DiscoveryTrack.
             val recentEntries = app.history?.recentEntries(50) ?: emptyList()
@@ -455,6 +488,7 @@ class CadencePlayerService : MediaLibraryService() {
             val dislikes = app.dislikedSongs::isDisliked
             val playedDeduped = playedTracks.distinctBy { it.id }
                 .filterNot { dislikes(it.title, it.artist) }
+                .filterNot { it.id in suppressedIds }
 
             // Most frequent catalog genres + the user's preferred genre chips, capped
             // at 5. With no genres derived yet this is empty and sourcing stays artist-only.
@@ -477,7 +511,7 @@ class CadencePlayerService : MediaLibraryService() {
                 .toList()
 
             // Fetch new tracks from top artists AND top genres, excluding live + played ids.
-            val excludeIds = liveIds + playedDeduped.map { it.id }.toSet()
+            val excludeIds = liveIds + playedDeduped.map { it.id }.toSet() + suppressedIds
             val newTracks = app.discoveryRepository.newFromTopArtists(topArtists, emptyList(), excludeIds, needed, topGenres)
 
             // Mix 25% new / 75% played, seeded per day for stability.

@@ -36,7 +36,9 @@ object AgentRuntime {
         val refreshRecommended: (() -> Unit)? = null,
         val playRecommended: (() -> Unit)? = null,
         val playSpeedDial: (() -> Unit)? = null,
-        val selectPlaylist: ((String) -> Unit)? = null
+        val selectPlaylist: ((String) -> Unit)? = null,
+        /** Opens the player as a read-only preview of a song. */
+        val openPlayerPreview: ((com.cadence.app.ui.PlayerPreview) -> Unit)? = null
     )
 
     fun install(app: CadenceApp, controller: PlaybackController) {
@@ -44,7 +46,37 @@ object AgentRuntime {
         this.controller = controller
     }
 
-    fun registerUi(ui: AgentUi) { this.ui = ui }
+    /**
+     * Merges [ui] into the current hooks instead of replacing them.
+     *
+     * Several screens register hooks (Home for playbacks, Playlists for playlist
+     * selection, MainActivity for the player preview); replacing dropped the
+     * hooks registered by the screens that were not currently composed.
+     */
+    fun registerUi(ui: AgentUi) {
+        this.ui = this.ui.copy(
+            refreshRecommended = ui.refreshRecommended ?: this.ui.refreshRecommended,
+            playRecommended = ui.playRecommended ?: this.ui.playRecommended,
+            playSpeedDial = ui.playSpeedDial ?: this.ui.playSpeedDial,
+            selectPlaylist = ui.selectPlaylist ?: this.ui.selectPlaylist,
+            openPlayerPreview = ui.openPlayerPreview ?: this.ui.openPlayerPreview
+        )
+    }
+
+    /**
+     * Clears the hooks that [ui] owns (every non-null field is unset), leaving the
+     * other screens' hooks installed. Called from a screen's onDispose so a dead
+     * composition is never invoked.
+     */
+    fun unregisterUi(ui: AgentUi) {
+        this.ui = this.ui.copy(
+            refreshRecommended = if (ui.refreshRecommended != null) null else this.ui.refreshRecommended,
+            playRecommended = if (ui.playRecommended != null) null else this.ui.playRecommended,
+            playSpeedDial = if (ui.playSpeedDial != null) null else this.ui.playSpeedDial,
+            selectPlaylist = if (ui.selectPlaylist != null) null else this.ui.selectPlaylist,
+            openPlayerPreview = if (ui.openPlayerPreview != null) null else this.ui.openPlayerPreview
+        )
+    }
 
     fun handle(cmd: AgentCommand): AgentResponse = try {
         when (cmd.action) {
@@ -68,6 +100,7 @@ object AgentRuntime {
             AgentActions.MOVE_SONG -> moveSong(cmd)
             AgentActions.HIDE_SONG -> hideSong(cmd)
             AgentActions.LIST_HIDDEN -> listHidden()
+            AgentActions.PREVIEW_SONG -> previewSong(cmd)
             AgentActions.CHECK_QUEUE -> checkQueue()
             AgentActions.SEARCH -> search(cmd)
             AgentActions.CHECK_UPDATES -> checkUpdates()
@@ -260,6 +293,28 @@ object AgentRuntime {
             "${ids.size} hidden",
             items = ids.map { mapOf("id" to it) }
         )
+    }
+
+    /**
+     * Opens the player as a read-only preview of a song: its metadata renders,
+     * like/dislike work on it, and **playback is not started or interrupted**.
+     */
+    private fun previewSong(cmd: AgentCommand): AgentResponse {
+        val id = cmd.id?.takeIf { it.isNotBlank() }
+            ?: return AgentResponse.error(AgentActions.PREVIEW_SONG, "need id")
+        val open = ui.openPlayerPreview
+            ?: return AgentResponse.error(AgentActions.PREVIEW_SONG, "player screen not available")
+        runOnMain {
+            open(
+                com.cadence.app.ui.PlayerPreview(
+                    id = id,
+                    title = cmd.title ?: id,
+                    artist = cmd.artist.orEmpty(),
+                    source = cmd.value
+                )
+            )
+        }
+        return AgentResponse.success(AgentActions.PREVIEW_SONG, "previewing \"${cmd.title ?: id}\"")
     }
 
     /** Hides a track from recommendations for 3 days (the swipe-left gesture). */

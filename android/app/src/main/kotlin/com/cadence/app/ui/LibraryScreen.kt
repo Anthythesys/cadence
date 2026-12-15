@@ -123,7 +123,9 @@ fun LibraryScreen(
     preferredGenres: List<String> = emptyList(),
     preferredArtists: List<String> = emptyList(),
     modifier: Modifier = Modifier,
-    onOpenPlayer: () -> Unit = {}
+    onOpenPlayer: () -> Unit = {},
+    /** Opens the player as a read-only preview of [song] (keeps current playback). */
+    onPreviewSong: (QueuedSong) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -561,6 +563,7 @@ fun LibraryScreen(
                             onPlay = { row -> playQueued(row) },
                             // Cover tap is reserved for the full player (owned by MainActivity).
                             onOpenPlayer = onOpenPlayer,
+                            onPreviewSong = onPreviewSong,
                             onLike = { row -> likeSong(row) },
                             onRemove = { row -> requestRemoveWithUndo(row) },
                             isDragging = dragQueueIndex == displayIndex,
@@ -591,6 +594,7 @@ fun LibraryScreen(
                             onPlay = { row -> playQueued(row) },
                             // Cover tap is reserved for the full player (owned by MainActivity).
                             onOpenPlayer = onOpenPlayer,
+                            onPreviewSong = onPreviewSong,
                             onLike = { row -> likeSong(row) },
                             onRemove = { row -> requestRemoveWithUndo(row) },
                             isDragging = dragQueueIndex == queueIndex,
@@ -627,6 +631,7 @@ fun LibraryScreen(
                                 onPlay = { row -> playQueued(row) },
                                 // Cover tap is reserved for the full player (owned by MainActivity).
                                 onOpenPlayer = onOpenPlayer,
+                                onPreviewSong = onPreviewSong,
                                 onLike = { row -> likeSong(row) },
                                 onRemove = { row -> requestRemoveWithUndo(row) },
                                 isDragging = dragQueueIndex == queueIndex,
@@ -902,6 +907,7 @@ private fun QueuedSongCard(
     onAddToPlaylist: (QueuedSong) -> Unit,
     onPlay: (QueuedSong) -> Unit = {},
     onOpenPlayer: () -> Unit = {},
+    onPreviewSong: (QueuedSong) -> Unit = {},
     onRemove: (QueuedSong) -> Unit = {},
     onLike: (QueuedSong) -> Unit = {},
     /** True while this row is the one being dragged (lift + shadow + z-order). */
@@ -1058,7 +1064,7 @@ private fun QueuedSongCard(
                 ) {
                     Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable { onOpenPlayer() },
+                            .clickable { onPreviewSong(song) },
                         contentAlignment = Alignment.Center) {
                     // Cover from the queue itself, else the best sighting in the cache.
                     val artworkUrl = Artwork.resolve(song.id, song.thumbnailUrl) { id -> thumbnailUrls[id] }

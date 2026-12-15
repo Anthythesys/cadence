@@ -143,7 +143,9 @@ fun PlaylistsScreen(
             )
         )
         onDispose {
-            com.cadence.app.agent.AgentRuntime.registerUi(com.cadence.app.agent.AgentRuntime.AgentUi())
+            com.cadence.app.agent.AgentRuntime.unregisterUi(
+                com.cadence.app.agent.AgentRuntime.AgentUi(selectPlaylist = {})
+            )
         }
     }
     // Detail views that REPLACE the list: a smart mix, or one of the two
