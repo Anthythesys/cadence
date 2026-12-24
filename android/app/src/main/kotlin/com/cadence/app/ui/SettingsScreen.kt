@@ -168,6 +168,8 @@ fun SettingsScreen(
     }
     var settings by remember { mutableStateOf(SettingsStore.load(prefs)) }
     var showSaved by remember { mutableStateOf(false) }
+    // Full-screen Spotify sign-in (WebView); when set, replaces the whole screen.
+    var showSpotifyConnect by remember { mutableStateOf(false) }
     var themeMode by remember { mutableStateOf(SettingsStore.load(prefs).themeMode) }
     var isSyncing by remember { mutableStateOf(false) }
     var lastSyncSummary by remember { mutableStateOf<String?>(null) }
@@ -231,6 +233,35 @@ fun SettingsScreen(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.surface
     ) {
+    if (showSpotifyConnect) {
+        // Full-screen in-app sign-in (own layout, real height for the WebView).
+        SpotifyConnectScreen(
+            prefs = prefs,
+            scope = scope,
+            onUseBrowser = {
+                showSpotifyConnect = false
+                val effective = settings.spotifyClientId.ifBlank { SpotifyAuth.DEFAULT_CLIENT_ID }
+                startSpotifyOAuth(context, effective, scope, snackbarHostState, prefs)
+            },
+            onResult = { success, message ->
+                showSpotifyConnect = false
+                // Pick up the freshly persisted token state.
+                val fresh = SettingsStore.load(prefs)
+                settings = settings.copy(
+                    spotifyClientId = fresh.spotifyClientId,
+                    spotifyAccessToken = fresh.spotifyAccessToken,
+                    spotifyRefreshToken = fresh.spotifyRefreshToken,
+                    spotifyTokenObtainedAt = fresh.spotifyTokenObtainedAt
+                )
+                val msg = when {
+                    success -> "Spotify connected"
+                    !message.isNullOrBlank() -> message
+                    else -> null // cancel or browser fallback: stay quiet
+                }
+                if (msg != null) scope.launch { snackbarHostState.showSnackbar(msg) }
+            }
+        )
+    } else {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
@@ -423,7 +454,6 @@ fun SettingsScreen(
         }
         item {
             SettingsCard {
-                var showSpotifyConnect by remember { mutableStateOf(false) }
                 var showAdvanced by remember { mutableStateOf(settings.spotifyClientId.isNotBlank()) }
                 var clientId by remember { mutableStateOf(settings.spotifyClientId) }
 
@@ -465,7 +495,12 @@ fun SettingsScreen(
                 if (showAdvanced) {
                     OutlinedTextField(
                         value = clientId,
-                        onValueChange = { clientId = it },
+                        onValueChange = {
+                            clientId = it
+                            // Persist immediately so the "Use browser instead" fallback
+                            // (which reads the stored client id) picks up the override.
+                            SettingsStore.save(prefs.edit(), settings.copy(spotifyClientId = it))
+                        },
                         label = { Text("Spotify Client ID (optional override)") },
                         supportingText = {
                             Text(
@@ -483,38 +518,6 @@ fun SettingsScreen(
                             keyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
                             imeAction = androidx.compose.ui.text.input.ImeAction.Done
                         )
-                    )
-                }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-
-                // In-app sign-in: WebView + PKCE; "Use browser instead" keeps the
-                // external flow (callback handled in MainActivity) as a fallback.
-                if (showSpotifyConnect) {
-                    SpotifyConnectDialog(
-                        prefs = prefs,
-                        scope = scope,
-                        onUseBrowser = {
-                            val effective = clientId.ifBlank { SpotifyAuth.DEFAULT_CLIENT_ID }
-                            SettingsStore.save(prefs.edit(), settings.copy(spotifyClientId = effective))
-                            startSpotifyOAuth(context, effective, scope, snackbarHostState, prefs)
-                        },
-                        onResult = { success, message ->
-                            showSpotifyConnect = false
-                            // Pick up the freshly persisted token state.
-                            val fresh = SettingsStore.load(prefs)
-                            settings = settings.copy(
-                                spotifyClientId = fresh.spotifyClientId,
-                                spotifyAccessToken = fresh.spotifyAccessToken,
-                                spotifyRefreshToken = fresh.spotifyRefreshToken,
-                                spotifyTokenObtainedAt = fresh.spotifyTokenObtainedAt
-                            )
-                            val msg = when {
-                                success -> "Spotify connected"
-                                !message.isNullOrBlank() -> message
-                                else -> null // cancel or browser fallback: stay quiet
-                            }
-                            if (msg != null) scope.launch { snackbarHostState.showSnackbar(msg) }
-                        }
                     )
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
@@ -770,6 +773,7 @@ fun SettingsScreen(
                 }
             }
         }
+    }
     }
     if (showCrashLogs) {
         AlertDialog(
