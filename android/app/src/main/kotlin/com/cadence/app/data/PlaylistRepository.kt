@@ -42,7 +42,12 @@ class PlaylistRepository(
     }
 
     /** Creates a new playlist with a fresh UUID and current timestamp, dedupes [songs] by id, and persists it. */
-    fun create(name: String, songs: List<PlaylistSong> = emptyList()): Playlist {
+    fun create(
+        name: String,
+        songs: List<PlaylistSong> = emptyList(),
+        coverUri: String? = null,
+        externalId: String? = null
+    ): Playlist {
         val now = System.currentTimeMillis()
         val playlist = Playlist(
             id = UUID.randomUUID().toString(),
@@ -50,11 +55,17 @@ class PlaylistRepository(
             songs = songs.distinctBy { it.id },
             createdAt = now,
             updatedAt = now,
-            isOffline = false
+            isOffline = false,
+            coverUri = coverUri,
+            externalId = externalId
         )
         save(load() + playlist)
         return playlist
     }
+
+    /** Finds a playlist previously imported from an external service by its id. */
+    fun findByExternalId(externalId: String): Playlist? =
+        load().firstOrNull { it.externalId == externalId }
 
     /** Import a list of Spotify tracks into a new playlist. */
     fun importSpotify(name: String, tracks: List<PlaylistSong>, coverUrl: String? = null): Playlist {

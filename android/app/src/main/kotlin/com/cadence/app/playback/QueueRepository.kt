@@ -26,7 +26,9 @@ data class QueuedSong(
      * placeholder those rows already show. Defaults to null so queue.json files
      * written before artwork was persisted still load.
      */
-    val thumbnailUrl: String? = null
+    val thumbnailUrl: String? = null,
+    /** Name of the playlist this track was played from, when applicable. */
+    val playlistName: String? = null
 )
 
 /**

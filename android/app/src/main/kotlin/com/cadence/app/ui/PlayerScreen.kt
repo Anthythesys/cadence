@@ -142,6 +142,8 @@ fun PlayerScreen(
     val currentTitle = preview?.title ?: controller?.currentTitle
     val currentArtist = preview?.artist ?: controller?.currentArtist
     val currentArtworkUri = preview?.artworkUri?.toString() ?: controller?.currentArtworkUri
+    // Playlist provenance only applies to the actually playing track, not a preview.
+    val currentPlaylist = if (preview != null) null else controller?.currentPlaylist
     val currentMediaId = preview?.id ?: controller?.currentMediaId
     val isPlaying = controller?.isPlaying
     val connected = controller?.connected
@@ -306,6 +308,7 @@ fun PlayerScreen(
                         app = app,
                         currentTitle = currentTitle,
                         currentArtist = currentArtist,
+                    playlistName = currentPlaylist,
                         isPlaying = isPlaying,
                         controller = controller,
                         isLiked = isLiked,
@@ -368,6 +371,7 @@ fun PlayerScreen(
                         app = app,
                     currentTitle = currentTitle,
                     currentArtist = currentArtist,
+                    playlistName = currentPlaylist,
                     isPlaying = isPlaying,
                     controller = controller,
                     isLiked = isLiked,
@@ -578,6 +582,7 @@ private fun PlayerContent(
     app: CadenceApp,
     currentTitle: String?,
     currentArtist: String?,
+    playlistName: String? = null,
     isPlaying: Boolean?,
     controller: PlaybackController?,
     isLiked: Boolean,
@@ -626,6 +631,13 @@ private fun PlayerContent(
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (!playlistName.isNullOrBlank()) {
+            Text(
+                text = "from ${playlistName}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
     }
 
     // Genre row: shows current genre + Set genre action

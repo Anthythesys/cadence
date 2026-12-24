@@ -32,6 +32,7 @@ class PlaybackController {
     private val _currentTitle = mutableStateOf<String?>(null)
     private val _currentArtist = mutableStateOf<String?>(null)
     private val _currentArtworkUri = mutableStateOf<String?>(null)
+    private val _currentPlaylist = mutableStateOf<String?>(null)
     private val _currentMediaId = mutableStateOf<String?>(null)
     private val _currentMediaUri = mutableStateOf<Uri?>(null)
     private val _currentPositionMs = mutableLongStateOf(0L)
@@ -45,6 +46,8 @@ class PlaybackController {
     val currentTitle: String? get() = _currentTitle.value
     val currentArtist: String? get() = _currentArtist.value
     val currentArtworkUri: String? get() = _currentArtworkUri.value
+    /** Playlist this track was played from, carried in MediaMetadata.albumTitle. */
+    val currentPlaylist: String? get() = _currentPlaylist.value
 
     /** Media id of the playing item, so the UI can key per-track state (e.g. likes). */
     val currentMediaId: String? get() = _currentMediaId.value
@@ -232,6 +235,12 @@ class PlaybackController {
             _currentTitle.value = item.mediaMetadata.title?.toString()
             _currentArtist.value = item.mediaMetadata.artist?.toString() ?: item.mediaMetadata.albumArtist?.toString()
             _currentArtworkUri.value = item.mediaMetadata.artworkUri?.toString()
+            _currentPlaylist.value = item.mediaMetadata.albumTitle?.toString()
+        } else {
+            _currentTitle.value = null
+            _currentArtist.value = null
+            _currentArtworkUri.value = null
+            _currentPlaylist.value = null
         }
         _currentPositionMs.value = c.currentPosition.coerceAtLeast(0L)
         _durationMs.value = c.duration.coerceAtLeast(0L)

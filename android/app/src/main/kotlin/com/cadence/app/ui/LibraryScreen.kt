@@ -847,7 +847,8 @@ private fun mediaItemFor(song: QueuedSong): MediaItem? {
         title = song.title,
         artist = song.artist,
         thumbnailUrl = song.thumbnailUrl,
-        localFile = localFile
+        localFile = localFile,
+        playlistName = song.playlistName
     )
 }
 
@@ -1107,6 +1108,16 @@ private fun QueuedSongCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (!song.playlistName.isNullOrBlank()) {
+                        Text(
+                            text = "from ${song.playlistName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(Modifier.size(2.dp))
                     Text(
                         text = mmSs(song.durationMs.toLong()),

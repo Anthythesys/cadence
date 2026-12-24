@@ -761,7 +761,7 @@ fun HomeScreen(
     // playPlaylistSongsCallback - handles Spotify track resolution
     // Also enqueues the playlist songs so they become the queue immediately
     val playPlaylistSongsCallback = remember(controller) {
-        { songs: List<PlaylistSong> ->
+        { songs: List<PlaylistSong>, originPlaylist: String? ->
             if (songs.isEmpty()) return@remember
             playScope.launch(Dispatchers.IO) {
                 // Filter unplayable rows once and resolve Spotify songs to
@@ -784,7 +784,8 @@ fun HomeScreen(
                             localUri = song.localUri,
                             // An online track (no local file) is exactly the one that needs resolving.
                             needsResolution = song.localUri == null,
-                            source = song.source
+                            source = song.source,
+                            playlistName = originPlaylist
                         )
                     },
                     0,
@@ -800,6 +801,7 @@ fun HomeScreen(
 
                     val meta = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
                     song.thumbnailUrl?.let { url -> meta.setArtworkUri(android.net.Uri.parse(url)) }
+                    originPlaylist?.takeIf { it.isNotBlank() }?.let { meta.setAlbumTitle(it) }
                     MediaItem.Builder().setUri(uri).setMediaId(song.id).setMediaMetadata(meta.build()).build()
                 }
 
@@ -831,7 +833,7 @@ fun HomeScreen(
                         online = online
                     )
                 }
-                playPlaylistSongsCallback(queue)
+                playPlaylistSongsCallback(queue, null)
             }
         }
     }
@@ -999,7 +1001,7 @@ fun HomeScreen(
 
                 // User-playlist tiles with stable keys
                 items(playlists, key = { p -> "playlist_${p.id}" }) { p ->
-                    PlaylistCoverTile(playlist = p, onClick = { playPlaylistSongsCallback(p.songs) })
+                    PlaylistCoverTile(playlist = p, onClick = { playPlaylistSongsCallback(p.songs, p.name) })
                 }
             }
         }

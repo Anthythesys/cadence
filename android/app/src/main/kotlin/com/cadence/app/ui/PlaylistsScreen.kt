@@ -1072,7 +1072,8 @@ private fun PlaylistSongsScreen(
                                     title = song.title,
                                     artist = song.artist,
                                     thumbnailUrl = song.thumbnailUrl,
-                                    localFile = localFile
+                                    localFile = localFile,
+                                    playlistName = sortedPlaylist?.name
                                 )
                             }
                             if (mediaItems.isNotEmpty()) {
@@ -1095,7 +1096,8 @@ private fun PlaylistSongsScreen(
                                                         // No local file is exactly the track
                                                         // that needs the player to resolve it.
                                                         needsResolution = song.localUri == null,
-                                                        source = song.source
+                                                        source = song.source,
+                                                        playlistName = sortedPlaylist?.name
                                                     )
                                                 },
                                                 0,

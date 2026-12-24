@@ -142,6 +142,44 @@ class PlaylistRepositoryTest {
     }
 
     @Test
+    fun `create with external id stores provenance and findByExternalId locates it`() {
+        tmpDir.mkdirs()
+        val repo = repo()
+        val created = repo.create(
+            name = "Indie Mix",
+            songs = listOf(song("a"), song("a")),
+            coverUri = "http://img",
+            externalId = "PL123456"
+        )
+
+        assertEquals("PL123456", created.externalId)
+        assertEquals("http://img", created.coverUri)
+        assertEquals(1, created.songs.size)
+        assertEquals(created.id, repo.findByExternalId("PL123456")?.id)
+        assertEquals(null, repo.findByExternalId("PL_UNKNOWN"))
+    }
+
+    @Test
+    fun `external id survives a reload from disk`() {
+        tmpDir.mkdirs()
+        val repo = repo()
+        repo.create("Imported", listOf(song("a")), externalId = "PL999")
+
+        val reloaded = repo().findByExternalId("PL999")
+        assertEquals("Imported", reloaded?.name)
+    }
+
+    @Test
+    fun `older playlists without external id still load`() {
+        tmpDir.mkdirs()
+        val repo = repo()
+        repo.create("Legacy", listOf(song("a")))
+
+        assertEquals("Legacy", repo.load().single().name)
+        assertEquals(null, repo.load().single().externalId)
+    }
+
+    @Test
     fun `malformed import returns empty and leaves the store intact`() {
         tmpDir.mkdirs()
         val repo = repo()

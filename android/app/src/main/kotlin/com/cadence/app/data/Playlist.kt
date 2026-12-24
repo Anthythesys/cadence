@@ -45,5 +45,7 @@ data class Playlist(
     val updatedAt: Long,
     val isOffline: Boolean = false,
     val coverUri: String? = null,
-    val pinned: Boolean = false
+    val pinned: Boolean = false,
+    /** YouTube Music browseId when this playlist was imported from search. */
+    val externalId: String? = null
 )

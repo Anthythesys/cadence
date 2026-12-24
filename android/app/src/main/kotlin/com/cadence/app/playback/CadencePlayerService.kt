@@ -762,6 +762,7 @@ class CadencePlayerService : MediaLibraryService() {
             val meta = MediaMetadata.Builder()
                 .setTitle(song.title)
                 .setArtist(song.artist)
+            song.playlistName?.takeIf { it.isNotBlank() }?.let { meta.setAlbumTitle(it) }
             // Artwork rides along with the item so the notification / controller and
             // the timeline persistence below keep it across restarts.
             song.thumbnailUrl?.let { url -> meta.setArtworkUri(Uri.parse(url)) }

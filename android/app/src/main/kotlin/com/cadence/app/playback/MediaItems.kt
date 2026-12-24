@@ -26,12 +26,17 @@ fun buildMediaItem(
     title: String,
     artist: String,
     thumbnailUrl: String?,
-    localFile: File? = null
+    localFile: File? = null,
+    /** Playlist provenance, surfaced in the player and carried in MediaMetadata. */
+    playlistName: String? = null
 ): MediaItem {
     val uri: Uri = if (localFile != null) Uri.fromFile(localFile) else Uri.parse("app://$id")
     val metadata = MediaMetadata.Builder()
         .setTitle(title)
         .setArtist(artist)
+    // MediaMetadata has no dedicated playlist field; albumTitle carries the
+    // provenance through the session without changing playback behaviour.
+    playlistName?.takeIf { it.isNotBlank() }?.let { metadata.setAlbumTitle(it) }
     // Null-safe: a missing artwork URI simply leaves the item without one.
     thumbnailUrl?.let { url -> metadata.setArtworkUri(Uri.parse(url)) }
     return MediaItem.Builder()

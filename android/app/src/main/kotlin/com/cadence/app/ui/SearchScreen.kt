@@ -282,7 +282,7 @@ fun SearchScreen(
     }
 
     /** Queue several hits at once and start the first one. */
-    fun playHits(allHits: List<SearchHit>) {
+    fun playHits(allHits: List<SearchHit>, playlistName: String? = null) {
         if (allHits.isEmpty()) return
         keyboardController?.hide()
         scope.launch {
@@ -295,10 +295,11 @@ fun SearchScreen(
                             id = hit.id,
                             title = hit.title,
                             artist = hit.artist,
-                            durationMs = 0,
+                            durationMs = hit.durationMs,
                             localUri = null,
                             needsResolution = true,
-                            source = "youtube"
+                            source = "youtube",
+                            playlistName = playlistName
                         )
                     }
                     app.queueRepository.replaceAll(queuedSongs, 0, 0L)
@@ -307,7 +308,15 @@ fun SearchScreen(
             if (controller.connected) {
                 // Controller calls MUST happen on the main thread.
                 withContext(Dispatchers.Main) {
-                    controller.controller?.setMediaItems(allHits.map { mediaItemFor(it) })
+                    controller.controller?.setMediaItems(allHits.map {
+                        buildMediaItem(
+                            id = it.id,
+                            title = it.title,
+                            artist = it.artist,
+                            thumbnailUrl = it.thumbnailUrl,
+                            playlistName = playlistName
+                        )
+                    })
                     controller.controller?.prepare()
                     controller.controller?.play()
                 }
@@ -341,6 +350,94 @@ fun SearchScreen(
             }.onFailure { error ->
                 playlistError = error.message?.ifEmpty { "Couldn't load playlist" } ?: "Couldn't load playlist"
             }
+        }
+    }
+
+    /**
+     * Saves the browsed YouTube playlist as a user playlist with its tracks and
+     * cover, so it appears under Playlists and can be played offline later.
+     * Re-saving the same YouTube playlist returns the existing one (no duplicates).
+     */
+    fun savePlaylist(hit: SearchHit, tracks: List<SearchHit>): com.cadence.app.data.Playlist? {
+        if (tracks.isEmpty()) {
+            notice = "No tracks to save"
+            return null
+        }
+        val songs = tracks.map { t ->
+            com.cadence.app.data.PlaylistSong(
+                id = t.id,
+                title = t.title,
+                artist = t.artist,
+                thumbnailUrl = t.thumbnailUrl,
+                durationMs = t.durationMs,
+                localUri = null,
+                source = "youtube"
+            )
+        }
+        return runCatching {
+            val existing = app.playlistRepository.findByExternalId(hit.id)
+            if (existing != null) {
+                notice = "Playlist \"${existing.name}\" is already saved"
+                existing
+            } else {
+                val saved = app.playlistRepository.create(
+                    name = hit.title,
+                    songs = songs,
+                    coverUri = hit.thumbnailUrl,
+                    externalId = hit.id
+                )
+                notice = "Saved \"${saved.name}\" (${songs.size} songs)"
+                saved
+            }
+        }.getOrElse {
+            notice = "Couldn't save playlist"
+            null
+        }
+    }
+
+    /** Saves the browsed playlist and downloads every track for offline playback. */
+    fun downloadPlaylist(hit: SearchHit, tracks: List<SearchHit>) {
+        keyboardController?.hide()
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) { savePlaylist(hit, tracks) }
+            if (saved == null) return@launch
+            val todo = tracks.filterNot { app.downloadRepository.isDownloaded(it.id) }
+            if (todo.isEmpty()) {
+                notice = "All songs in \"${saved.name}\" are already downloaded"
+                return@launch
+            }
+            notice = "Downloading ${todo.size} songs from \"${saved.name}\"…"
+            var done = 0
+            var failed = 0
+            withContext(Dispatchers.IO) {
+                for (track in todo) {
+                    val result = runCatching { app.resolver.resolve(track.id) }.getOrNull()
+                    if (result is com.cadence.app.playback.ResilientStreamResolver.ResolverResult.Success) {
+                        downloadProgressFlow.value = downloadProgressFlow.value + (track.id to 0f)
+                        val downloaded = app.downloadRepository.download(
+                            com.cadence.app.data.PlaylistSong(
+                                id = track.id,
+                                title = track.title,
+                                artist = track.artist,
+                                thumbnailUrl = track.thumbnailUrl,
+                                durationMs = track.durationMs
+                            ),
+                            result.url,
+                            result.headers,
+                            onProgress = { bytes, total ->
+                                val p = if (total > 0) bytes.toFloat() / total else 0f
+                                downloadProgressFlow.value = downloadProgressFlow.value + (track.id to p.coerceIn(0f, 1f))
+                            }
+                        )
+                        downloadProgressFlow.value = downloadProgressFlow.value - track.id
+                        if (downloaded != null) done++ else failed++
+                    } else {
+                        failed++
+                    }
+                }
+            }
+            notice = "Downloaded $done of ${todo.size} songs" +
+                if (failed > 0) " ($failed failed)" else ""
         }
     }
 
@@ -707,8 +804,23 @@ fun SearchScreen(
                     playlistError != null -> Text(playlistError!!)
                     else -> LazyColumn(modifier = Modifier.fillMaxWidth()) {
                         item {
-                            TextButton(onClick = { playHits(playlistTracks); openPlaylistHit = null }) {
-                                Text("Play all")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                TextButton(onClick = { playHits(playlistTracks, sheetHit.title); openPlaylistHit = null }) {
+                                    Text("Play all")
+                                }
+                                TextButton(onClick = {
+                                    savePlaylist(sheetHit, playlistTracks)
+                                }) {
+                                    Text("Save")
+                                }
+                                TextButton(onClick = {
+                                    downloadPlaylist(sheetHit, playlistTracks)
+                                }) {
+                                    Text("Download")
+                                }
                             }
                         }
                         playlistTracks.forEach { track ->
