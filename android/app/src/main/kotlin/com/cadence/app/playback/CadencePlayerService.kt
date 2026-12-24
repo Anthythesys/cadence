@@ -178,6 +178,11 @@ class CadencePlayerService : MediaLibraryService() {
                 }
             }
             persistTimeline()
+            // Filling the queue from a new playlist/search, or starting with a
+            // short restored queue, must also top it up — not only on track
+            // transitions. (attemptAutoQueue returns immediately once the buffer
+            // is full, so this cannot recurse.)
+            attemptAutoQueue()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -398,11 +403,17 @@ class CadencePlayerService : MediaLibraryService() {
      * the main thread. Preserves live-id dedupe, blank-id filtering, and convergence.
      */
     /**
-     * Remembers the tracks that just disappeared from the timeline.
+     * Remembers tracks the user explicitly removed from the queue so auto-queue
+     * does not immediately put them back.
      *
-     * Media3 reports no "item removed" callback, so the previous id list is diffed
-     * against the live one. A shrink is always a user removal (auto-queue only
-     * appends, playback never deletes), which is exactly what we want to suppress.
+     * Media3 has no "item removed" callback, so the previous id set is diffed
+     * against the live one. A timeline shrink is NOT always a removal: starting a
+     * song from search, opening a playlist, or clearing the queue all call
+     * setMediaItems/clearMediaItems and replace the timeline. Treating those as
+     * removals suppressed hundreds of songs at once and starved auto-queue.
+     *
+     * Only a *pure* deletion with no new ids and at most a couple of removed ids
+     * counts as a deliberate removal (swipe-to-remove / remove_song).
      */
     private fun recordRemovedTracks() {
         val exoPlayer = player ?: return
@@ -410,10 +421,9 @@ class CadencePlayerService : MediaLibraryService() {
             .mapNotNull { exoPlayer.getMediaItemAt(it).mediaId }
             .filter { it.isNotBlank() }
             .toSet()
-        val previous = lastTimelineIds
-        if (previous != null && current.size < previous.size) {
+        val removed = TimelineDiff.removedIds(lastTimelineIds, current, MAX_SUPPRESSED_PER_EVENT)
+        if (removed.isNotEmpty()) {
             val app = CadenceApp.getInstance(this) ?: return
-            val removed = previous - current
             removed.forEach { id -> app.suppressedTracks.suppress(id) }
         }
         lastTimelineIds = current
@@ -902,6 +912,9 @@ class CadencePlayerService : MediaLibraryService() {
         const val PREFERENCES_FILE = "com.cadence.app.prefs"
         // ReplayGain-lite target loudness (LUFS) used for volume normalization.
         const val TARGET_LUFS = -14.0
+
+        /** Max ids that may be suppressed in one timeline diff (above this it's a replacement). */
+        const val MAX_SUPPRESSED_PER_EVENT = 2
 
         /** Custom session action driving audio-output switching from the player menu. */
         const val ACTION_SET_AUDIO_OUTPUT = "com.cadence.app.action.SET_AUDIO_OUTPUT"
