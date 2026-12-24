@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ElevatedCard
@@ -84,9 +86,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.security.MessageDigest
-import java.util.Base64
-import java.util.Random
 
 private const val PREFERENCES_FILE = "com.cadence.app.prefs"
 
@@ -185,7 +184,9 @@ fun SettingsScreen(
                     // Only update Spotify-related fields to avoid clobbering in-progress edits
                     settings = settings.copy(
                         spotifyClientId = freshSettings.spotifyClientId,
-                        spotifyAccessToken = freshSettings.spotifyAccessToken
+                        spotifyAccessToken = freshSettings.spotifyAccessToken,
+                        spotifyRefreshToken = freshSettings.spotifyRefreshToken,
+                        spotifyTokenObtainedAt = freshSettings.spotifyTokenObtainedAt
                     )
                 }
             }
@@ -422,48 +423,13 @@ fun SettingsScreen(
         }
         item {
             SettingsCard {
+                var showSpotifyConnect by remember { mutableStateOf(false) }
+                var showAdvanced by remember { mutableStateOf(settings.spotifyClientId.isNotBlank()) }
                 var clientId by remember { mutableStateOf(settings.spotifyClientId) }
-                OutlinedTextField(
-                    value = clientId,
-                    onValueChange = { clientId = it },
-                    label = { Text("Spotify Client ID") },
-                    placeholder = { Text("e.g. 4f2a...32 hex chars") },
-                    supportingText = {
-                        Column {
-                            Text(
-                                text = "From developer.spotify.com/dashboard",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "Not a URL — this is your 32‑char client ID",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    singleLine = true,
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
-                        imeAction = androidx.compose.ui.text.input.ImeAction.Done
-                    )
-                )
-                Text(
-                    text = "Redirect URI (register in dashboard): ${SpotifyAuth.SPOTIFY_REDIRECT_URI}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+
+                // ── Connect (no client id needed: the app ships a default) ──
                 TextButton(
-                    onClick = {
-                        val newSettings = settings.copy(spotifyClientId = clientId)
-                        persist(newSettings)
-                        startSpotifyOAuth(context, clientId, scope, snackbarHostState, prefs)
-                    },
+                    onClick = { showSpotifyConnect = true },
                     modifier = Modifier.padding(16.dp)
                 ) {
                     Row(
@@ -474,6 +440,82 @@ fun SettingsScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("Connect Spotify", style = MaterialTheme.typography.titleSmall)
                     }
+                }
+
+                // ── Advanced: use your own Spotify app (collapsed by default) ──
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAdvanced = !showAdvanced }
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Advanced — use your own Spotify app",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        if (showAdvanced) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                if (showAdvanced) {
+                    OutlinedTextField(
+                        value = clientId,
+                        onValueChange = { clientId = it },
+                        label = { Text("Spotify Client ID (optional override)") },
+                        supportingText = {
+                            Text(
+                                text = "Leave blank to use the built-in app. Register " +
+                                    "${SpotifyAuth.SPOTIFY_REDIRECT_URI} in your dashboard.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                        )
+                    )
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+
+                // In-app sign-in: WebView + PKCE; "Use browser instead" keeps the
+                // external flow (callback handled in MainActivity) as a fallback.
+                if (showSpotifyConnect) {
+                    SpotifyConnectDialog(
+                        prefs = prefs,
+                        scope = scope,
+                        onUseBrowser = {
+                            val effective = clientId.ifBlank { SpotifyAuth.DEFAULT_CLIENT_ID }
+                            SettingsStore.save(prefs.edit(), settings.copy(spotifyClientId = effective))
+                            startSpotifyOAuth(context, effective, scope, snackbarHostState, prefs)
+                        },
+                        onResult = { success, message ->
+                            showSpotifyConnect = false
+                            // Pick up the freshly persisted token state.
+                            val fresh = SettingsStore.load(prefs)
+                            settings = settings.copy(
+                                spotifyClientId = fresh.spotifyClientId,
+                                spotifyAccessToken = fresh.spotifyAccessToken,
+                                spotifyRefreshToken = fresh.spotifyRefreshToken,
+                                spotifyTokenObtainedAt = fresh.spotifyTokenObtainedAt
+                            )
+                            val msg = when {
+                                success -> "Spotify connected"
+                                !message.isNullOrBlank() -> message
+                                else -> null // cancel or browser fallback: stay quiet
+                            }
+                            if (msg != null) scope.launch { snackbarHostState.showSnackbar(msg) }
+                        }
+                    )
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 // Sync Now section
@@ -1190,27 +1232,8 @@ private fun startSpotifyOAuth(
         scope.launch { snackbarHostState.showSnackbar("Enter a Client ID first") }
         return
     }
-    val random = Random()
-    val state = (0..15).map { "0123456789abcdef"[random.nextInt(16)] }.joinToString("")
-    val verifierBytes = ByteArray(64)
-    random.nextBytes(verifierBytes)
-    val codeVerifier = Base64.getUrlEncoder().withoutPadding().encodeToString(verifierBytes).trim()
-    val sha256 = MessageDigest.getInstance("SHA-256").digest(codeVerifier.toByteArray())
-    val codeChallenge = Base64.getUrlEncoder().withoutPadding().encodeToString(sha256)
-    // Persist pending state/verifier in prefs so MainActivity can verify on callback
-    val editor = prefs.edit()
-    editor.putString("spotify_oauth_state", state)
-    editor.putString("spotify_oauth_verifier", codeVerifier)
-    editor.apply()
-    val redirectUri = Uri.encode(SpotifyAuth.SPOTIFY_REDIRECT_URI)
-    val url = buildString {
-        append("https://accounts.spotify.com/authorize?response_type=code")
-        append("&client_id=").append(Uri.encode(clientId))
-        append("&redirect_uri=").append(redirectUri)
-        append("&state=").append(Uri.encode(state))
-        append("&scope=user-library-read%20playlist-read-private%20playlist-read-collaborative")
-        append("&code_challenge=").append(Uri.encode(codeChallenge))
-        append("&code_challenge_method=S256")
-    }
+    // Persist pending state/verifier in prefs so MainActivity can verify on callback.
+    val pending = SpotifyAuth.newPendingOAuth(prefs)
+    val url = SpotifyAuth.buildAuthorizeUrl(clientId, pending)
     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
 }

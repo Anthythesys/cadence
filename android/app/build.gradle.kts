@@ -13,8 +13,8 @@ android {
         applicationId = "com.cadence.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.5.0"
+        versionCode = 17
+        versionName = "0.5.1"
     }
 
     // Keep ONNX models uncompressed so they can also be opened via AssetManager.openFd.
