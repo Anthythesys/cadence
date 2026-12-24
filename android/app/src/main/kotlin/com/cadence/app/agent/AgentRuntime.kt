@@ -372,7 +372,11 @@ object AgentRuntime {
             runCatching { a.youtubeSearch.search(query) }.getOrDefault(emptyList())
         }
         // Same rules the Search screen applies, so an agent sees what the user sees.
-        val filtered = com.cadence.app.playback.SongFilters.filterAggregators(hits) { it.title }
+        val filtered = com.cadence.app.playback.SongFilters.filterAggregators(
+            hits,
+            getTitle = { it.title },
+            getArtist = { it.artist }
+        )
         return AgentResponse.success(
             AgentActions.SEARCH,
             "${filtered.size} results",

@@ -152,8 +152,8 @@ class DiscoveryRepository(
         // Drop aggregators and disliked tracks from both input lists. This is the
         // final funnel for Recommended / Discover Weekly / Daily Mixes, so it
         // catches compilation titles that slipped in from cached played pools too.
-        val filteredNew = newTracks.filterNot { isDislikedTrack(it) || SongFilters.isAggregatorTitle(it.title) }
-        val filteredPlayed = playedTracks.filterNot { isDislikedTrack(it) || SongFilters.isAggregatorTitle(it.title) }
+        val filteredNew = newTracks.filterNot { isDislikedTrack(it) || SongFilters.isNonMusic(it.title, it.artist) }
+        val filteredPlayed = playedTracks.filterNot { isDislikedTrack(it) || SongFilters.isNonMusic(it.title, it.artist) }
 
         var newCount = Math.round(count * pct / 100.0).toInt().coerceIn(0, count)
         newCount = minOf(newCount, filteredNew.size)
@@ -313,7 +313,7 @@ class DiscoveryRepository(
         if (!force && cache.weeklyEpoch == epoch && cache.discoverWeekly.isNotEmpty()) {
             // Filter cached entries too: older builds may have saved aggregators.
             return cache.discoverWeekly.take(limit)
-                .filterNot { isDislikedTrack(it) || SongFilters.isAggregatorTitle(it.title) }
+                .filterNot { isDislikedTrack(it) || SongFilters.isNonMusic(it.title, it.artist) }
         }
 
         val percent = WEEKLY_NEW_PERCENT
@@ -343,7 +343,7 @@ class DiscoveryRepository(
             slot < cache.dailyMixes.size &&
             cache.dailyMixes[slot].isNotEmpty()
         if (fresh) return cache.dailyMixes[slot].take(limit)
-            .filterNot { isDislikedTrack(it) || SongFilters.isAggregatorTitle(it.title) }
+            .filterNot { isDislikedTrack(it) || SongFilters.isNonMusic(it.title, it.artist) }
 
         val base = if (cache.dailyDay == day) cache.dailyMixes.toMutableList() else mutableListOf()
         while (base.size <= slot) base.add(emptyList())
@@ -365,7 +365,9 @@ class DiscoveryRepository(
         topGenres: List<String>,
         preferredArtists: List<String> = emptyList()
     ): List<DiscoveryTrack> {
-        val playedPoolFiltered = playedPool.filterNot { isDislikedTrack(it) }
+        val playedPoolFiltered = playedPool.filterNot {
+            isDislikedTrack(it) || SongFilters.isNonMusic(it.title, it.artist)
+        }
         val neededNew = Math.round(limit * percent / 100.0).toInt()
         val exclude = playedPoolFiltered.map { it.id }.toSet()
         val topArtists = topArtistsFrom(playedPoolFiltered)
@@ -438,8 +440,8 @@ class DiscoveryRepository(
                 if ((perBucket[source.bucket] ?: 0) >= perBucketCap) break
                 if (hit.type !in setOf("Song", "Video")) continue
                 if (hit.id.isBlank()) continue
-                // Drop song aggregators (compilations / mixes) and tracks over 6 minutes.
-                if (SongFilters.isAggregatorTitle(hit.title)) continue
+                // Drop song aggregators, podcasts/episodes, and tracks over 6 minutes.
+                if (SongFilters.isNonMusic(hit.title, hit.artist)) continue
                 if (!SongFilters.passesDurationFilter(hit.durationMs)) continue
                 if (dislikedPredicate(hit.title, hit.artist)) continue
                 if (!seen.add(hit.id)) continue

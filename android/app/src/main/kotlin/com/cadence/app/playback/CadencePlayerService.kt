@@ -471,6 +471,7 @@ class CadencePlayerService : MediaLibraryService() {
             val playedTracks = mutableListOf<DiscoveryTrack>()
             for (entry in recentEntries) {
                 if (entry.trackId.isBlank() || liveIds.contains(entry.trackId)) continue
+                if (SongFilters.isNonMusic(entry.title.orEmpty(), entry.artist.orEmpty())) continue
                 playedTracks += DiscoveryTrack(
                     id = entry.trackId,
                     title = entry.title ?: "",
@@ -483,6 +484,7 @@ class CadencePlayerService : MediaLibraryService() {
             for (playlist in playlistSongs) {
                 for (ps in playlist.songs) {
                     if (ps.id.isBlank() || liveIds.contains(ps.id)) continue
+                    if (SongFilters.isNonMusic(ps.title, ps.artist)) continue
                     playedTracks += DiscoveryTrack(
                         id = ps.id,
                         title = ps.title,
@@ -732,7 +734,11 @@ class CadencePlayerService : MediaLibraryService() {
         // A song with no id becomes an `app://` URI with an empty host, which no data
         // source can resolve — it is unplayable, so filter it out before building the
         // player's playlist instead of failing on it later.
-        val songs = persisted.filter { it.id.isNotBlank() }
+        // Also drop podcasts/episodes and aggregators left over in a queue saved by
+        // an older build; they are not music and must not play or be auto-queued.
+        val songs = persisted.filter {
+            it.id.isNotBlank() && !SongFilters.isNonMusic(it.title, it.artist)
+        }
         if (songs.isEmpty()) {
             Log.i(
                 tag,

@@ -137,10 +137,36 @@ object SongFilters {
     }
 
     /**
-     * Drops aggregator/compilation entries from [tracks] by title.
+     * Podcasts and episodes are not music tracks. YouTube Music commonly tags
+     * them as "Episode" or "Podcast" in the artist column with no duration, so
+     * the length cap and title-only aggregator filter both miss them.
      */
-    fun <T> filterAggregators(tracks: List<T>, getTitle: (T) -> String): List<T> =
-        tracks.filterNot { isAggregatorTitle(getTitle(it)) }
+    private val EPISODE_PATTERNS = listOf(
+        Regex("\\b(podcast|podcasts)\\b"),
+        Regex("\\bepisodes?\\s*#?\\d{1,3}\\b"),
+        Regex("\\bep\\.?\\s*\\d{1,3}\\b")
+    )
+
+    /** True when [title] or [artist] identifies a podcast/episode rather than a song. */
+    fun isEpisodeOrPodcast(title: String, artist: String = ""): Boolean {
+        val normTitle = normalizeTitle(title)
+        val normArtist = normalizeTitle(artist)
+        if (normArtist == "episode" || normArtist == "podcast") return true
+        return EPISODE_PATTERNS.any { it.containsMatchIn(normTitle) || it.containsMatchIn(normArtist) }
+    }
+
+    /** True when [title]/[artist] is an aggregator or a podcast/episode. */
+    fun isNonMusic(title: String, artist: String = ""): Boolean =
+        isAggregatorTitle(title) || isEpisodeOrPodcast(title, artist)
+
+    /**
+     * Drops aggregator/compilation and podcast entries from [tracks].
+     */
+    fun <T> filterAggregators(
+        tracks: List<T>,
+        getTitle: (T) -> String,
+        getArtist: (T) -> String = { "" }
+    ): List<T> = tracks.filterNot { isNonMusic(getTitle(it), getArtist(it)) }
 
     /**
      * Checks if a song passes the duration filter.
@@ -247,7 +273,7 @@ object SongFilters {
         getDuration: (T) -> Int,
         similarityThreshold: Double = 0.95
     ): List<T> {
-        val withoutAggregators = filterAggregators(tracks, getTitle)
+        val withoutAggregators = filterAggregators(tracks, getTitle, getArtist)
         val durationFiltered = withoutAggregators.filter { passesDurationFilter(getDuration(it)) }
         return deduplicate(durationFiltered, getTitle, getArtist, getDuration, similarityThreshold)
     }

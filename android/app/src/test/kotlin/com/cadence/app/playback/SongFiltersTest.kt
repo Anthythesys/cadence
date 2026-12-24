@@ -185,6 +185,23 @@ class SongFiltersTest {
     }
 
     @Test
+    fun `isEpisodeOrPodcast rejects podcasts and episodes`() {
+        assertTrue(SongFilters.isEpisodeOrPodcast("Alternative Halloween Songs", "Episode"))
+        assertTrue(SongFilters.isEpisodeOrPodcast("Why Sammy Hagar Is Done Being The Van Halen Guy", "Episode"))
+        assertTrue(SongFilters.isEpisodeOrPodcast("Pixies: The Band That Changed Alternative Rock", "Episode"))
+        assertTrue(SongFilters.isEpisodeOrPodcast("LOUD! An Alternative Music Podcast", "Podcast"))
+        assertTrue(SongFilters.isEpisodeOrPodcast("Podcast 20 – Cover Songs Better Than the Original", "Episode"))
+        assertTrue(SongFilters.isEpisodeOrPodcast("Ep. 42 - The Story", "Some Channel"))
+    }
+
+    @Test
+    fun `isEpisodeOrPodcast leaves real songs alone`() {
+        assertFalse(SongFilters.isEpisodeOrPodcast("Creep", "Radiohead"))
+        assertFalse(SongFilters.isEpisodeOrPodcast("Wonderwall", "Oasis"))
+        assertFalse(SongFilters.isEpisodeOrPodcast("The Episode", "Some Band"))
+    }
+
+    @Test
     fun `normalizeTitle strips unicode punctuation so eras compare equal`() {
         assertEquals("90s 2000s alternative rock", SongFilters.normalizeTitle("90's - 2000's Alternative/Rock"))
         assertEquals("bohemian rhapsody", SongFilters.normalizeTitle("Bohemian Rhapsody"))

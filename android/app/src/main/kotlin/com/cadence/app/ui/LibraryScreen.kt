@@ -941,6 +941,10 @@ private fun QueuedSongCard(
     val dragEnd by rememberUpdatedState(onDragEnd)
     val like by rememberUpdatedState(onLike)
     val remove by rememberUpdatedState(onRemove)
+    // Position-based LazyColumn keys reuse this composable for a DIFFERENT song
+    // after a removal, but pointerInput(Unit) never restarts — so it must read
+    // the current song, not the one captured on first composition.
+    val currentSong by rememberUpdatedState(song)
 
     // The card slides horizontally; the space it vacates is filled by a layer that
     // reveals which action the swipe will trigger (like on the left, delete on
@@ -1029,8 +1033,8 @@ private fun QueuedSongCard(
                             },
                             onDragEnd = {
                                 when {
-                                    swipeOffset < -threshold -> remove(song)
-                                    swipeOffset > threshold -> like(song)
+                                    swipeOffset < -threshold -> remove(currentSong)
+                                    swipeOffset > threshold -> like(currentSong)
                                 }
                                 swipeOffset = 0f
                             },

@@ -297,6 +297,11 @@ class YouTubeSearch(
             val title = columnText(columns.getOrNull(0))
             if (title.isBlank()) return null
             val rawArtist = columnText(columns.getOrNull(1))
+            // YouTube Music renders podcasts/episodes as "Episode • ..." or
+            // "Podcast • ...", which hitType() otherwise mislabels as "Song".
+            if (rawArtist.trim().startsWith("Episode • ", ignoreCase = true) ||
+                rawArtist.trim().startsWith("Podcast • ", ignoreCase = true)
+            ) return null
             val durationMs = parseDuration(rawArtist)
             return SearchHit(
                 id = id,
