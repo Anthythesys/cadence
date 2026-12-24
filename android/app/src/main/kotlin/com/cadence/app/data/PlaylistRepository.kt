@@ -84,6 +84,49 @@ class PlaylistRepository(
     }
 
     /**
+     * Upsert a Spotify-imported playlist keyed by [externalId]: when a playlist with
+     * the same [externalId] already exists its songs/cover/name are replaced in
+     * place (no duplicates on re-sync); otherwise a new playlist is created.
+     * Spotify tracks are mapped with their artist genres when available.
+     */
+    fun upsertSpotify(
+        name: String,
+        externalId: String?,
+        tracks: List<SpotifyTrack>,
+        coverUrl: String? = null,
+        artistGenres: Map<String, String> = emptyMap()
+    ): Playlist {
+        val songs = spotifySongsToLocal(tracks, artistGenres).distinctBy { it.id }
+        val now = System.currentTimeMillis()
+        val all = load().toMutableList()
+        val idx = externalId?.let { ext -> all.indexOfFirst { it.externalId == ext } } ?: -1
+        return if (idx >= 0) {
+            val updated = all[idx].copy(
+                name = name,
+                songs = songs,
+                coverUri = coverUrl ?: all[idx].coverUri,
+                updatedAt = now
+            )
+            all[idx] = updated
+            save(all)
+            updated
+        } else {
+            val playlist = Playlist(
+                id = UUID.randomUUID().toString(),
+                name = name,
+                songs = songs,
+                createdAt = now,
+                updatedAt = now,
+                isOffline = false,
+                coverUri = coverUrl,
+                externalId = externalId
+            )
+            save(all + playlist)
+            playlist
+        }
+    }
+
+    /**
      * Adds [song] to the playlist with [playlistId]. If a song with the same id
      * already exists it is replaced in place (keeps position, guarantees no duplicate ids);
      * otherwise it is appended. No-op when the playlist id is unknown.
@@ -161,8 +204,9 @@ class PlaylistRepository(
         artistGenres: Map<String, String>
     ): List<PlaylistSong> {
         return tracks.map { track ->
-            // NOTE: artistId field is being added by a parallel agent; not using it here to avoid compile-time dependency.
-            // When artistId is available, genre can be mapped via artistGenres[track.artistId].
+            // When the API returned an artistId for a track, resolve the artist's
+            // primary genre so recommendations/sorting can use it.
+            val genre = track.artistId?.let { artistGenres[it] }
             PlaylistSong(
                 id = track.id,
                 title = track.title,
@@ -170,7 +214,7 @@ class PlaylistRepository(
                 thumbnailUrl = track.thumbnailUrl,
                 durationMs = 0,
                 localUri = null,
-                genre = null,
+                genre = genre,
                 source = "spotify"
             )
         }

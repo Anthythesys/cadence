@@ -1,18 +1,27 @@
 package com.cadence.app.source
 
+import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
 
 /**
  * Resolves Spotify-sourced tracks (title + artist) to YouTube video IDs using
- * [YouTubeSearch], with an in-memory cache for positive results.
+ * [YouTubeSearch], with a positive-result cache that survives app restarts.
+ *
+ * The optional [cacheFile] persists resolved video ids so re-playing an imported
+ * Spotify playlist does not re-run a YouTube search for every track on each
+ * cold start (which also keeps YouTube search pressure low).
  *
  * Negative results are intentionally NOT cached — search index and library
  * updates mean a miss today may be a hit tomorrow.
  */
 class SpotifyTrackResolver(
     private val search: suspend (String) -> List<SearchHit>,
-    private val cache: MutableMap<String, String> = mutableMapOf(),
+    /** Optional persistent cache; when provided, positive results are stored here. */
+    private val cacheFile: File? = null
 ) {
+    private val cache: MutableMap<String, String> = loadCache(cacheFile)
+    private val lock = Any()
 
     /**
      * Resolves a track to a YouTube video ID, or null if no usable hit is found.
@@ -22,8 +31,7 @@ class SpotifyTrackResolver(
      */
     suspend fun resolveVideoId(title: String, artist: String): String? {
         val key = cacheKey(title, artist)
-        val cached = cache[key]
-        if (cached != null) return cached
+        synchronized(lock) { cache[key]?.let { return it } }
 
         val query = "$title $artist"
         val hits: List<SearchHit>
@@ -37,11 +45,39 @@ class SpotifyTrackResolver(
 
         val best = pickBestHit(hits, title, artist)
         val videoId = best?.id?.takeIf { isValidVideoId(it) }
-        videoId?.let { cache[key] = it }
+        if (videoId != null) {
+            synchronized(lock) { cache[key] = videoId }
+            saveCache()
+        }
         return videoId
     }
 
+    /** Loads positive results from [file] (a JSON map of cacheKey to video id). */
+    private fun loadCache(file: File?): MutableMap<String, String> {
+        if (file == null) return mutableMapOf()
+        return try {
+            if (file.exists()) json.decodeFromString<Map<String, String>>(file.readText()).toMutableMap()
+            else emptyMap()
+        } catch (e: Throwable) {
+            mutableMapOf()
+        }.toMutableMap()
+    }
+
+    /** Persists the positive-result cache; best-effort, never throws. */
+    private fun saveCache() {
+        val file = cacheFile ?: return
+        try {
+            val snapshot = synchronized(lock) { cache.toMap() }
+            file.parentFile?.mkdirs()
+            file.writeText(json.encodeToString(snapshot))
+        } catch (e: Throwable) {
+            // Best-effort: a full disk must not break playback.
+        }
+    }
+
     companion object {
+        private val json: Json = Json { ignoreUnknownKeys = true }
+
         /**
          * Normalized cache key: "title|artist" with both parts normalized.
          */

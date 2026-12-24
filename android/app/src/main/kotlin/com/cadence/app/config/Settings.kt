@@ -26,6 +26,10 @@ data class AppSettings(
     // --- Spotify integration (defaults keep old JSON loadable) ---
     val spotifyClientId: String = "",
     val spotifyAccessToken: String = "",
+    /** PKCE refresh token — lets the app silently renew [spotifyAccessToken] (1 h lifetime). */
+    val spotifyRefreshToken: String = "",
+    /** Epoch millis of the last successful token exchange/refresh; 0 = unknown/legacy. */
+    val spotifyTokenObtainedAt: Long = 0L,
     // --- Listening preferences (defaulted so existing pref blobs load unchanged) ---
     val preferredArtists: List<String> = emptyList(),
     val preferredGenres: List<String> = emptyList(),

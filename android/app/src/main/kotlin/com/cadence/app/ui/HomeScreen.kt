@@ -443,9 +443,10 @@ fun HomeScreen(
             }
             val spotifyDeferred = async(Dispatchers.IO) {
                 try {
-                    val token = prefs.getString("spotify_access_token", "") ?: ""
+                    // Token lives in the SettingsStore JSON blob; refresh via PKCE when stale.
+                    val token = SpotifyAuth.ensureAccessToken(prefs)
 
-                    if (token.isNotEmpty()) {
+                    if (!token.isNullOrEmpty()) {
                         val spotifyApi = app.spotifyApi
                         val spotifyResolver = app.spotifyResolver
 

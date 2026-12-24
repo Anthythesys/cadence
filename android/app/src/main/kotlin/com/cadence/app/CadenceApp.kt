@@ -26,6 +26,7 @@ import com.cadence.app.recommend.AudioGenreClassifier
 import com.cadence.app.recommend.DiscoveryRepository
 import com.cadence.app.recommend.ListeningHistory
 import com.cadence.app.recommend.RankerRunner
+import com.cadence.app.source.SearchCache
 import com.cadence.app.source.SpotifyTrackResolver
 import com.cadence.app.source.YouTubeMusicBackend
 import com.cadence.app.source.YouTubeSearch
@@ -185,7 +186,9 @@ class CadenceApp : Application(), ImageLoaderFactory {
             it.nonceGenerator = { generateClientPlaybackNonce() }
         }
     }
-    val youtubeSearch: YouTubeSearch by lazy { YouTubeSearch() }
+    val youtubeSearch: YouTubeSearch by lazy {
+        YouTubeSearch(cache = SearchCache(File(fileDir, "search_cache.json")))
+    }
     val discoveryRepository: DiscoveryRepository by lazy {
         DiscoveryRepository(
             filesDir = fileDir,
@@ -227,7 +230,12 @@ class CadenceApp : Application(), ImageLoaderFactory {
     val spotifyApi: SpotifyApi by lazy { spotifyClient }
     // In-app updates: polls the public GitHub releases API, no auth, degrades silently.
     val updateRepository: UpdateRepository by lazy { UpdateRepository(applicationContext) }
-    val spotifyResolver: SpotifyTrackResolver by lazy { SpotifyTrackResolver(youtubeSearch::search) }
+    val spotifyResolver: SpotifyTrackResolver by lazy {
+        SpotifyTrackResolver(
+            search = youtubeSearch::search,
+            cacheFile = File(fileDir, "spotify_video_cache.json")
+        )
+    }
 
     // --- Genre metadata (iTunes + local catalog + manual overrides) ---
     val iTunesGenreSource: ITunesGenreSource by lazy { ITunesGenreSource() }

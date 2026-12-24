@@ -71,11 +71,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.json.Json
-import okhttp3.FormBody
-import okhttp3.OkHttpClient
-import okhttp3.Request
 
 private const val PREFERENCES_FILE = "com.cadence.app.prefs"
 
@@ -488,44 +483,18 @@ private fun MainActivity.handleSpotifyCallback(intent: Intent?) {
 }
 
 private fun MainActivity.exchangeSpotifyCode(code: String, verifier: String) {
-    val clientId = SettingsStore.load(spotifyPrefs).spotifyClientId
-    if (clientId.isBlank()) {
-        Toast.makeText(this, "Enter a Spotify Client ID first", Toast.LENGTH_SHORT).show()
-        return
-    }
-    // Network on a background thread — never block the main thread in onCreate.
+    // Network call off the main thread; SpotifyAuth persists access + refresh tokens.
     Thread {
-        try {
-            val body = FormBody.Builder()
-                .add("grant_type", "authorization_code")
-                .add("code", code)
-                .add("redirect_uri", SpotifyAuth.SPOTIFY_REDIRECT_URI)
-                .add("client_id", clientId)
-                .add("code_verifier", verifier)
-                .build()
-            val request = Request.Builder()
-                .url("https://accounts.spotify.com/api/token")
-                .post(body)
-                .build()
-            OkHttpClient().newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    runOnUiThread { Toast.makeText(this, "Spotify sign-in failed (${response.code})", Toast.LENGTH_SHORT).show() }
-                    return@use
-                }
-                val text = response.body?.string().orEmpty()
-                val token = Json { ignoreUnknownKeys = true }.decodeFromString<SpotifyTokenResponse>(text).access_token
-                val settings = SettingsStore.load(spotifyPrefs).copy(spotifyAccessToken = token)
-                spotifyPrefs.edit().also { SettingsStore.save(it, settings) }.apply()
-                runOnUiThread { Toast.makeText(this, "Spotify connected", Toast.LENGTH_SHORT).show() }
-            }
-        } catch (e: Exception) {
-            runOnUiThread { Toast.makeText(this, "Spotify sign-in error: ${e.message}", Toast.LENGTH_SHORT).show() }
+        val ok = SpotifyAuth.storeCodeExchange(spotifyPrefs, code, verifier)
+        runOnUiThread {
+            Toast.makeText(
+                this,
+                if (ok) "Spotify connected" else "Spotify sign-in failed — try again",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }.start()
 }
-
-@kotlinx.serialization.Serializable
-private data class SpotifyTokenResponse(val access_token: String)
 
 @Composable
 private fun AppUnavailableScreen() {

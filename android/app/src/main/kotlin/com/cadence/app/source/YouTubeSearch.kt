@@ -1,5 +1,6 @@
 package com.cadence.app.source
 
+import android.util.Log
 import com.metrolist.innertubex.InnerTube
 import com.metrolist.innertubex.models.YouTubeClient
 import io.ktor.client.HttpClient
@@ -10,8 +11,14 @@ import io.ktor.serialization.kotlinx.json.json
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -30,6 +37,7 @@ import kotlinx.serialization.json.contentOrNull
  * @param type         Result type: "Song", "Video", "Playlist", or "Album".
  * @param durationMs   Duration in milliseconds, 0 when unknown / not provided by the backend.
  */
+@kotlinx.serialization.Serializable
 data class SearchHit(
     val id: String,
     val title: String,
@@ -49,35 +57,79 @@ data class SearchHit(
  */
 class YouTubeSearch(
     private val httpClient: HttpClient = defaultHttpClient(),
-    private val innerTube: InnerTube = InnerTube(httpClient)
+    private val innerTube: InnerTube = InnerTube(httpClient),
+    /** Optional query cache; CadenceApp injects a file in its private dir. */
+    private val cache: SearchCache? = null,
+    /** Global cap on simultaneous YouTube Music searches (avoids rate limiting). */
+    private val maxConcurrent: Int = 2,
+    private val retryDelayMs: Long = 1_000L
 ) {
+
+    private val semaphore = Semaphore(maxConcurrent)
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<List<SearchHit>>>()
 
     /**
      * Search YouTube Music.
      *
-     * Returns an empty list on *any* transport or parse failure; callers treat
-     * "no results" and "backend unavailable" identically. Only coroutine
-     * cancellation is rethrown.
+     * Applies, in order: a fresh query cache, in-flight coalescing (so the three
+     * parallel discovery calls never repeat the same query), a concurrency cap,
+     * and one retry with a 1s delay. Returns an empty list on persistent failure;
+     * only coroutine cancellation is rethrown.
      */
     suspend fun search(query: String): List<SearchHit> {
-        if (query.isBlank()) return emptyList()
-        return withContext(Dispatchers.IO) {
-            try {
-                val response: HttpResponse =
-                    innerTube.search(
-                        client = YouTubeClient.WEB_REMIX,
-                        query = query,
-                        // Anonymous search: never attach account cookies.
-                        setLogin = false
-                    )
-                parseSearchText(response.bodyAsText())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                emptyList()
-            }
+        val key = query.trim().lowercase()
+        if (key.isBlank()) return emptyList()
+
+        cache?.get(key)?.let { return it }
+
+        val existing = inFlight[key]
+        if (existing != null) return existing.await()
+
+        val deferred = CompletableDeferred<List<SearchHit>>()
+        if (inFlight.putIfAbsent(key, deferred) != null) return inFlight[key]!!.await()
+        try {
+            val hits = fetchWithRetry(query)
+            cache?.put(key, hits)
+            // Complete before removing from inFlight so a caller that arrives in
+            // between reads a completed deferred rather than starting a new search.
+            deferred.complete(hits)
+            return hits
+        } catch (e: CancellationException) {
+            deferred.complete(emptyList())
+            throw e
+        } catch (e: Throwable) {
+            val hits = emptyList<SearchHit>()
+            cache?.put(key, hits)
+            deferred.complete(hits)
+            return hits
+        } finally {
+            inFlight.remove(key, deferred)
         }
     }
+
+    private suspend fun fetchWithRetry(query: String): List<SearchHit> =
+        withContext(Dispatchers.IO) {
+            repeat(2) { attempt ->
+                try {
+                    return@withContext semaphore.withPermit {
+                        val response: HttpResponse =
+                            innerTube.search(
+                                client = YouTubeClient.WEB_REMIX,
+                                query = query,
+                                // Anonymous search: never attach account cookies.
+                                setLogin = false
+                            )
+                        parseSearchText(response.bodyAsText())
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Search attempt ${attempt + 1} failed for \"$query\": ${e.message}")
+                    if (attempt == 0) delay(retryDelayMs)
+                }
+            }
+            emptyList()
+        }
 
     /**
      * Browse a YouTube Music playlist and return its tracks.
@@ -505,5 +557,7 @@ class YouTubeSearch(
             listOf("watchEndpoint", "playerBrowseEndpoint", "watchPlaylistEndpoint")
 
         private val ARTIST_SEPARATORS = listOf(" • ", " · ", " – ", " - ", ", ")
+
+        private const val TAG = "YouTubeSearch"
     }
 }

@@ -664,7 +664,7 @@ class DiscoveryRepository(
         const val DAY_MS = 86_400_000L
         const val MAX_ARTISTS = 8
         const val MAX_GENRES = 5
-        const val MAX_SEARCH_QUERIES = 10
+        const val MAX_SEARCH_QUERIES = 4
         const val PER_ARTIST_CAP = 2
         const val WEEKLY_NEW_PERCENT = 75
         const val DAILY_NEW_PERCENT = 50

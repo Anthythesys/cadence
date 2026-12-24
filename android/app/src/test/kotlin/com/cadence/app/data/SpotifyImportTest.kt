@@ -20,8 +20,9 @@ class SpotifyImportTest {
         id: String = "t1",
         title: String = "Song",
         artist: String = "Artist",
-        thumbnailUrl: String? = "https://example.com/art.jpg"
-    ): SpotifyTrack = SpotifyTrack(id, title, artist, thumbnailUrl)
+        thumbnailUrl: String? = "https://example.com/art.jpg",
+        artistId: String? = null
+    ): SpotifyTrack = SpotifyTrack(id, title, artist, thumbnailUrl, artistId)
 
     @Test
     fun `maps track fields and sets source to spotify`() {
@@ -48,14 +49,22 @@ class SpotifyImportTest {
     }
 
     @Test
-    fun `genre is null when artistId not present on track (current schema)`() {
-        // Current SpotifyTrack does not have artistId; genre mapping depends on
-        // a parallel agent adding that field. This test documents the current behavior.
-        val tracks = listOf(track("s1", "Title", "Artist"))
+    fun `genre is mapped from artistId when artistGenres provides it`() {
+        // SpotifyTrack carries artistId; when a matching entry exists in artistGenres,
+        // the song is tagged with that genre so recommendations/sorting can use it.
+        val tracks = listOf(track("s1", "Title", "Artist", "https://img.jpg", artistId = "someArtistId"))
         val artistGenres = mapOf("someArtistId" to "pop")
         val result = repo().spotifySongsToLocal(tracks, artistGenres)
 
-        assertNull(result.single().genre, "genre is null because track lacks artistId field")
+        assertEquals("pop", result.single().genre)
+    }
+
+    @Test
+    fun `genre is null when artistId has no entry in artistGenres`() {
+        val tracks = listOf(track("s1", "Title", "Artist", "https://img.jpg", artistId = "missingId"))
+        val result = repo().spotifySongsToLocal(tracks, mapOf("otherId" to "rock"))
+
+        assertNull(result.single().genre, "no genre entry for the track's artistId")
     }
 
     @Test

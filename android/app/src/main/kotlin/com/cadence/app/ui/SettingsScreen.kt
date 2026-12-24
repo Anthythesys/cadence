@@ -79,8 +79,6 @@ import com.cadence.app.config.normalizePreferences
 import com.cadence.app.update.UpdateChecker
 import com.cadence.app.data.PlaylistRepository
 import com.cadence.app.data.PlaylistSong
-import com.cadence.app.source.spotify.SpotifyApi
-import com.cadence.app.source.spotify.SpotifyTrack
 import com.cadence.app.ui.SpotifyAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -493,7 +491,9 @@ fun SettingsScreen(
                         }
                         TextButton(
                             onClick = {
-                                if (settings.spotifyAccessToken.isBlank()) {
+                                val canSync = settings.spotifyAccessToken.isNotBlank() ||
+                                    settings.spotifyRefreshToken.isNotBlank()
+                                if (!canSync) {
                                     scope.launch {
                                         snackbarHostState.showSnackbar("Connect Spotify first")
                                     }
@@ -503,38 +503,56 @@ fun SettingsScreen(
                                 lastSyncSummary = null
                                 scope.launch(Dispatchers.IO) {
                                     val freshPrefs = context.getSharedPreferences(PREFERENCES_FILE, Context.MODE_PRIVATE)
-                                    val freshSettings = SettingsStore.load(freshPrefs)
-                                    val token = freshSettings.spotifyAccessToken
-                                    if (token.isBlank()) {
+                                    // Refreshes the access token via the stored PKCE refresh token when stale.
+                                    val token = SpotifyAuth.ensureAccessToken(freshPrefs)
+                                    if (token == null) {
                                         withContext(Dispatchers.Main) {
                                             isSyncing = false
-                                            scope.launch { snackbarHostState.showSnackbar("Connect Spotify first") }
+                                            scope.launch { snackbarHostState.showSnackbar("Spotify sign-in expired — reconnect in Spotify") }
                                         }
                                         return@launch
                                     }
-                                    val api = SpotifyApi()
+                                    val api = app.spotifyApi
+                                    val repo = app.playlistRepository
                                     var totalTracks = 0
                                     var totalPlaylists = 0
-                                    val repo = app.playlistRepository
-                                    
-                                    // Sync Liked Songs
+
+                                    // Fetch all content first, so one batched genre lookup covers every track.
                                     val likedTracks = api.likedTracks(token)
+                                    val playlistsWithTracks = api.playlists(token).map { pl ->
+                                        pl to api.playlistTracks(token, pl.id)
+                                    }
+                                    val allArtistIds =
+                                        (likedTracks + playlistsWithTracks.flatMap { it.second })
+                                            .mapNotNull { it.artistId }.toSet()
+                                    val artistGenres = allArtistIds.chunked(50).fold(emptyMap<String, String>()) { acc, ids ->
+                                        acc + api.artistGenres(token, ids.toSet())
+                                    }
+
+                                    // Upsert Liked Songs (stable external id => re-sync updates, never duplicates).
                                     if (likedTracks.isNotEmpty()) {
-                                        val songs = repo.spotifySongsToLocal(likedTracks, emptyMap())
-                                        val coverUrl = likedTracks.firstOrNull()?.thumbnailUrl
-                                        repo.importSpotify("Liked Songs (Spotify)", songs, coverUrl)
-                                        totalTracks += songs.size
+                                        repo.upsertSpotify(
+                                            name = "Liked Songs (Spotify)",
+                                            externalId = "spotify:liked",
+                                            tracks = likedTracks,
+                                            coverUrl = likedTracks.firstOrNull()?.thumbnailUrl,
+                                            artistGenres = artistGenres
+                                        )
+                                        totalTracks += likedTracks.size
                                         totalPlaylists++
                                     }
-                                    
-                                    // Sync Playlists
-                                    val playlists = api.playlists(token)
-                                    for (playlist in playlists) {
-                                        val tracks = api.playlistTracks(token, playlist.id)
+
+                                    // Upsert each user playlist by its Spotify id.
+                                    for ((pl, tracks) in playlistsWithTracks) {
                                         if (tracks.isNotEmpty()) {
-                                            val songs = repo.spotifySongsToLocal(tracks, emptyMap())
-                                            repo.importSpotify(playlist.name, songs, playlist.thumbnailUrl)
-                                            totalTracks += songs.size
+                                            repo.upsertSpotify(
+                                                name = pl.name,
+                                                externalId = "spotify:${pl.id}",
+                                                tracks = tracks,
+                                                coverUrl = pl.thumbnailUrl,
+                                                artistGenres = artistGenres
+                                            )
+                                            totalTracks += tracks.size
                                             totalPlaylists++
                                         }
                                     }
@@ -552,7 +570,10 @@ fun SettingsScreen(
                                     }
                                 }
                             },
-                            enabled = !isSyncing && settings.spotifyAccessToken.isNotBlank(),
+                            enabled = !isSyncing && (
+                                settings.spotifyAccessToken.isNotBlank() ||
+                                    settings.spotifyRefreshToken.isNotBlank()
+                            ),
                             modifier = Modifier.padding(vertical = 12.dp).weight(1f)
                         ) {
                             Row(
