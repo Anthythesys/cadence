@@ -196,6 +196,53 @@ class DiscoveryRepositoryTest {
     )
 
     @Test
+    fun `discoverWeekly and dailyMix default to 50 songs`() = runBlocking {
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+        val nowMs = 1_700_000_000_000L
+        // Enough played tracks + search hits to fill a 50-song mix.
+        val pool = (1..40).map { track("p$it", "Artist ${it % 4}") }
+        val results = mapOf(
+            "Artist 0" to (1..40).map { hit("n0_$it", "Artist 0") },
+            "Artist 0 songs" to (1..40).map { hit("n0s_$it", "Artist 0") },
+            "Artist 1" to (1..40).map { hit("n1_$it", "Artist 1") },
+            "Artist 1 songs" to (1..40).map { hit("n1s_$it", "Artist 1") }
+        )
+        val repo = DiscoveryRepository(tmpDir, { q: String -> results[q].orEmpty() }, Json { ignoreUnknownKeys = true }, now = { nowMs })
+
+        val weekly = repo.discoverWeekly(pool)
+        val daily = repo.dailyMix(0, pool)
+
+        assertEquals(50, weekly.size)
+        assertEquals(50, daily.size)
+    }
+
+    @Test
+    fun `v1 cache is replaced once so existing installs get 50 song mixes`() = runBlocking {
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+        val nowMs = 1_700_000_000_000L
+        val pool = (1..40).map { track("p$it", "Artist ${it % 4}") }
+        val results = mapOf(
+            "Artist 0" to (1..40).map { hit("n0_$it", "Artist 0") },
+            "Artist 0 songs" to (1..40).map { hit("n0s_$it", "Artist 0") },
+            "Artist 1" to (1..40).map { hit("n1_$it", "Artist 1") },
+            "Artist 1 songs" to (1..40).map { hit("n1s_$it", "Artist 1") }
+        )
+        val repo = DiscoveryRepository(tmpDir, { q: String -> results[q].orEmpty() }, Json { ignoreUnknownKeys = true }, now = { nowMs })
+
+        // Seed a v1 (10-song) cache document for the current week/day.
+        File(tmpDir, "discovery_cache.json").writeText(
+            """{"version":1,"dailyDay":"2023-11-14","weeklyEpoch":${Math.floorDiv(Math.floorDiv(nowMs, 86_400_000L), 7L)},"dailyMixes":[[]],"discoverWeekly":[]}"""
+        )
+
+        val weekly = repo.discoverWeekly(pool)
+        assertEquals(50, weekly.size, "v1 cache must be regenerated at the new size")
+        val cacheText = File(tmpDir, "discovery_cache.json").readText()
+        assertTrue(cacheText.contains("\"version\":4"))
+    }
+
+    @Test
     fun `discoverWeekly caches within a week and regenerates on a new epoch`() = runBlocking {
         tmpDir.deleteRecursively()
         tmpDir.mkdirs()

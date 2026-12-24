@@ -326,15 +326,15 @@ fun PlaylistsScreen(
                 }.getOrDefault(emptyList())
 
                 val discoverWeekly = runCatching {
-                    app.discoveryRepository.discoverWeekly(playedPool, limit = 10, force = false, topGenres = topGenres, preferredArtists = topArtists)
+                    app.discoveryRepository.discoverWeekly(playedPool, limit = 50, force = false, topGenres = topGenres, preferredArtists = topArtists)
                 }.getOrDefault(emptyList()).map { it.toEntry() }
 
                 val dailyMix1 = runCatching {
-                    app.discoveryRepository.dailyMix(0, playedPool, limit = 10, force = false, topGenres = topGenres, preferredArtists = topArtists)
+                    app.discoveryRepository.dailyMix(0, playedPool, limit = 50, force = false, topGenres = topGenres, preferredArtists = topArtists)
                 }.getOrDefault(emptyList()).map { it.toEntry() }
 
                 val dailyMix2 = runCatching {
-                    app.discoveryRepository.dailyMix(1, playedPool, limit = 10, force = false, topGenres = topGenres, preferredArtists = topArtists)
+                    app.discoveryRepository.dailyMix(1, playedPool, limit = 50, force = false, topGenres = topGenres, preferredArtists = topArtists)
                 }.getOrDefault(emptyList()).map { it.toEntry() }
 
                 Triple(discoverWeekly, dailyMix1, dailyMix2)

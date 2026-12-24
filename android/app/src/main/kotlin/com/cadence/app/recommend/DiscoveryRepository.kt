@@ -303,14 +303,16 @@ class DiscoveryRepository(
      */
     suspend fun discoverWeekly(
         playedPool: List<DiscoveryTrack>,
-        limit: Int = 10,
+        limit: Int = MIX_SIZE,
         force: Boolean = false,
         topGenres: List<String> = emptyList(),
         preferredArtists: List<String> = emptyList()
     ): List<DiscoveryTrack> {
         val cache = loadCache()
         val epoch = weeklyEpoch(now())
-        if (!force && cache.weeklyEpoch == epoch && cache.discoverWeekly.isNotEmpty()) {
+        if (!force && cache.version >= CACHE_VERSION &&
+            cache.weeklyEpoch == epoch && cache.discoverWeekly.isNotEmpty()
+        ) {
             // Filter cached entries too: older builds may have saved aggregators.
             return cache.discoverWeekly.take(limit)
                 .filterNot { isDislikedTrack(it) || SongFilters.isNonMusic(it.title, it.artist) }
@@ -318,7 +320,7 @@ class DiscoveryRepository(
 
         val percent = WEEKLY_NEW_PERCENT
         val mixed = generateMix(playedPool, percent, limit, seed = epoch, topGenres = topGenres, preferredArtists = preferredArtists)
-        saveCache(cache.copy(weeklyEpoch = epoch, discoverWeekly = mixed))
+        saveCache { it.copy(weeklyEpoch = epoch, discoverWeekly = mixed) }
         return mixed
     }
 
@@ -330,7 +332,7 @@ class DiscoveryRepository(
     suspend fun dailyMix(
         slot: Int,
         playedPool: List<DiscoveryTrack>,
-        limit: Int = 10,
+        limit: Int = MIX_SIZE,
         force: Boolean = false,
         topGenres: List<String> = emptyList(),
         preferredArtists: List<String> = emptyList()
@@ -339,19 +341,25 @@ class DiscoveryRepository(
         val cache = loadCache()
         val day = dayString(now())
         val fresh = !force &&
+            cache.version >= CACHE_VERSION &&
             cache.dailyDay == day &&
             slot < cache.dailyMixes.size &&
             cache.dailyMixes[slot].isNotEmpty()
         if (fresh) return cache.dailyMixes[slot].take(limit)
             .filterNot { isDislikedTrack(it) || SongFilters.isNonMusic(it.title, it.artist) }
 
-        val base = if (cache.dailyDay == day) cache.dailyMixes.toMutableList() else mutableListOf()
-        while (base.size <= slot) base.add(emptyList())
-
         val percent = DAILY_NEW_PERCENT
         val mixed = generateMix(playedPool, percent, limit, seed = daySeed(day, slot), topGenres = topGenres, preferredArtists = preferredArtists)
-        base[slot] = mixed
-        saveCache(cache.copy(dailyDay = day, dailyMixes = base))
+        saveCache { current ->
+            // Decide freshness from the LATEST cache under the lock, so concurrent
+            // dailyMix(0)/dailyMix(1) calls never clobber each other's slots.
+            val base = if (current.dailyDay == day && current.version >= CACHE_VERSION) {
+                current.dailyMixes.toMutableList()
+            } else mutableListOf()
+            while (base.size <= slot) base.add(emptyList())
+            base[slot] = mixed
+            current.copy(dailyDay = day, dailyMixes = base)
+        }
         return mixed
     }
 
@@ -620,10 +628,19 @@ class DiscoveryRepository(
         }
     }
 
-    private fun saveCache(cache: DiscoveryCache) {
+    /**
+     * Merges [update] into the latest cache on disk under a lock.
+     *
+     * HomeScreen runs discoverWeekly and dailyMix(0/1) concurrently; a plain
+     * `saveCache(cache.copy(...))` from a stale snapshot clobbers the other
+     * calls' results (leaving e.g. a 10-song weekly next to a 50-song daily).
+     */
+    @Synchronized
+    private fun saveCache(update: (DiscoveryCache) -> DiscoveryCache) {
         try {
             cacheFile.parentFile?.mkdirs()
-            cacheFile.writeText(json.encodeToString(cache))
+            val merged = update(loadCache()).copy(version = CACHE_VERSION)
+            cacheFile.writeText(json.encodeToString(merged))
         } catch (e: Exception) {
             // Best-effort: a failed cache write must never break playback/discovery.
         }
@@ -640,6 +657,10 @@ class DiscoveryRepository(
     )
 
     private companion object {
+        /** Target size of Discover Weekly and each Daily Mix. */
+        const val MIX_SIZE = 50
+        /** Bumped when the mix size or cache merging changes so old mixes regenerate once. */
+        const val CACHE_VERSION = 4
         const val DAY_MS = 86_400_000L
         const val MAX_ARTISTS = 8
         const val MAX_GENRES = 5
