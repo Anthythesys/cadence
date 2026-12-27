@@ -5,7 +5,7 @@ import com.cadence.app.recommend.ListeningHistory
 /**
  * The history-entry subset behind the smart mix [mixId] — one slicer shared by the
  * Home and Playlists tabs, so both always show the same slices:
- *  - "discover_weekly" — the most recent 10,
+ *  - "discover_weekly" — all tracks,
  *  - "daily_mix_1" — the most recent 5,
  *  - "daily_mix_2" — entries 6-10,
  *  - "liked" — [liked], the real LikedSongsRepository contents,
@@ -24,7 +24,7 @@ internal fun entriesForMix(
     recommended: List<ListeningHistory.Entry> = emptyList()
 ): List<ListeningHistory.Entry> =
     when (mixId) {
-        "discover_weekly" -> history.take(10)
+        "discover_weekly" -> history
         "daily_mix_1" -> history.take(5)
         "daily_mix_2" -> history.drop(5).take(5)
         "liked" -> liked

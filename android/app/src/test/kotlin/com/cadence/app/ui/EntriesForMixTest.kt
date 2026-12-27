@@ -26,12 +26,12 @@ class EntriesForMixTest {
     )
 
     @Test
-    fun `discover_weekly returns first 10 entries`() {
+    fun `discover_weekly returns all entries`() {
         val result = entriesForMix("discover_weekly", sampleEntries)
 
-        assertEquals(10, result.size)
+        assertEquals(sampleEntries.size, result.size)
         assertEquals("track1", result[0].trackId)
-        assertEquals("track10", result[9].trackId)
+        assertEquals("track12", result[11].trackId)
     }
 
     @Test
@@ -105,7 +105,7 @@ class EntriesForMixTest {
     }
 
     @Test
-    fun `discover_weekly with fewer than 10 entries returns all`() {
+    fun `discover_weekly with fewer entries returns all`() {
         val short = sampleEntries.take(5)
 
         val result = entriesForMix("discover_weekly", short)

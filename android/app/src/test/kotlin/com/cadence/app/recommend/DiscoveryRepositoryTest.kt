@@ -23,7 +23,7 @@ class DiscoveryRepositoryTest {
     private fun repo(now: () -> Long = System::currentTimeMillis): DiscoveryRepository {
         tmpDir.deleteRecursively()
         tmpDir.mkdirs()
-        return DiscoveryRepository(tmpDir, noSearch, Json { ignoreUnknownKeys = true }, now)
+        return DiscoveryRepository(tmpDir, noSearch, null, Json { ignoreUnknownKeys = true }, now)
     }
 
     private fun track(id: String, artist: String, isNew: Boolean = false) =
@@ -155,7 +155,7 @@ class DiscoveryRepositoryTest {
             )
         )
         val search: suspend (String) -> List<SearchHit> = { q -> results[q].orEmpty() }
-        val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true })
+        val repo = DiscoveryRepository(tmpDir, search, null, Json { ignoreUnknownKeys = true })
 
         val out = repo.newFromTopArtists(listOf("A"), emptyList(), setOf("seen"), 10)
 
@@ -172,7 +172,7 @@ class DiscoveryRepositoryTest {
             "B" to (1..3).map { hit("b$it", "B") }
         )
         val search: suspend (String) -> List<SearchHit> = { q -> results[q].orEmpty() }
-        val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true })
+        val repo = DiscoveryRepository(tmpDir, search, null, Json { ignoreUnknownKeys = true })
 
         val out = repo.newReleases(listOf("A", "B"), emptyList(), emptySet(), limit = 4)
 
@@ -208,7 +208,7 @@ class DiscoveryRepositoryTest {
             "Artist 1" to (1..40).map { hit("n1_$it", "Artist 1") },
             "Artist 1 songs" to (1..40).map { hit("n1s_$it", "Artist 1") }
         )
-        val repo = DiscoveryRepository(tmpDir, { q: String -> results[q].orEmpty() }, Json { ignoreUnknownKeys = true }, now = { nowMs })
+        val repo = DiscoveryRepository(tmpDir, { q: String -> results[q].orEmpty() }, null, Json { ignoreUnknownKeys = true }, now = { nowMs })
 
         val weekly = repo.discoverWeekly(pool)
         val daily = repo.dailyMix(0, pool)
@@ -229,7 +229,7 @@ class DiscoveryRepositoryTest {
             "Artist 1" to (1..40).map { hit("n1_$it", "Artist 1") },
             "Artist 1 songs" to (1..40).map { hit("n1s_$it", "Artist 1") }
         )
-        val repo = DiscoveryRepository(tmpDir, { q: String -> results[q].orEmpty() }, Json { ignoreUnknownKeys = true }, now = { nowMs })
+        val repo = DiscoveryRepository(tmpDir, { q: String -> results[q].orEmpty() }, null, Json { ignoreUnknownKeys = true }, now = { nowMs })
 
         // Seed a v1 (10-song) cache document for the current week/day.
         File(tmpDir, "discovery_cache.json").writeText(
@@ -250,7 +250,7 @@ class DiscoveryRepositoryTest {
         var calls = 0
         val results = discoveryResults()
         val search: suspend (String) -> List<SearchHit> = { q -> calls++; results[q].orEmpty() }
-        val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true }, now = { nowMs })
+        val repo = DiscoveryRepository(tmpDir, search, null, Json { ignoreUnknownKeys = true }, now = { nowMs })
 
         val first = repo.discoverWeekly(playedPool(), limit = 10, preferredArtists = emptyList())
         assertEquals(10, first.size)
@@ -275,7 +275,7 @@ class DiscoveryRepositoryTest {
         var calls = 0
         val results = discoveryResults()
         val search: suspend (String) -> List<SearchHit> = { q -> calls++; results[q].orEmpty() }
-        val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true }, now = { nowMs })
+        val repo = DiscoveryRepository(tmpDir, search, null, Json { ignoreUnknownKeys = true }, now = { nowMs })
 
         val mix0 = repo.dailyMix(0, playedPool(), limit = 10, preferredArtists = emptyList())
         assertEquals(10, mix0.size)
@@ -328,7 +328,7 @@ class DiscoveryRepositoryTest {
         )
         val queries = mutableListOf<String>()
         val search: suspend (String) -> List<SearchHit> = { q -> queries += q; results[q].orEmpty() }
-        val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true })
+        val repo = DiscoveryRepository(tmpDir, search, null, Json { ignoreUnknownKeys = true })
 
         val out = repo.newFromTopArtists(listOf("A"), emptyList(), setOf("seen"), 10, listOf("Rock"))
 
@@ -352,8 +352,8 @@ class DiscoveryRepositoryTest {
         )
         val search: suspend (String) -> List<SearchHit> = { q -> results[q].orEmpty() }
         val repo = DiscoveryRepository(
-            tmpDir, search, Json { ignoreUnknownKeys = true },
-            genreLookup = { title, _ -> if (title == "T-a2") "Rock" else null }
+            tmpDir, search, null, Json { ignoreUnknownKeys = true },
+            genreLookup = { title: String, _: String -> if (title == "T-a2") "Rock" else null }
         )
 
         val out = repo.newFromTopArtists(listOf("A"), emptyList(), setOf("seen"), 10, listOf("Rock"))
@@ -374,7 +374,7 @@ class DiscoveryRepositoryTest {
             "Rock music" to listOf(hit("g2", "G2"))
         )
         val search: suspend (String) -> List<SearchHit> = { q -> results[q].orEmpty() }
-        val repo = DiscoveryRepository(tmpDir, search, Json { ignoreUnknownKeys = true })
+        val repo = DiscoveryRepository(tmpDir, search, null, Json { ignoreUnknownKeys = true })
 
         val out = repo.newReleases(listOf("A"), emptyList(), emptySet(), 4, listOf("Rock"))
 

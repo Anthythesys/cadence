@@ -3,8 +3,10 @@ package com.cadence.app.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Color
 import android.net.Uri
-import android.view.View
+import android.util.Log
+import android.webkit.ConsoleMessage
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -126,9 +129,12 @@ fun SpotifyConnectScreen(
                     )
                 },
                 onRelease = { it.destroy() },
+                // Bounded height instead of full-screen: a smaller viewport rasterizes
+                // fewer tiles, which keeps low-end GPUs (e.g. Adreno on a low-RAM phone)
+                // under their "tile memory limit" so the page actually draws.
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .heightIn(max = 620.dp)
             )
         }
 
@@ -176,6 +182,13 @@ private fun buildSpotifyWebView(
     onProgress: (Int, Boolean) -> Unit,
     onError: () -> Unit
 ): WebView = WebView(context).apply {
+    // A blank/failed WebView must read as white, not the default black.
+    setBackgroundColor(Color.WHITE)
+    // The device's GPU compositor hits "tile memory limits exceeded, some content
+    // may not draw" (seen in logcat) and paints the fully-loaded page black.
+    // Forcing a software layer rasterizes on the CPU instead, bypassing the GPU tile
+    // allocator. Negligible cost for a one-form login page, and it fixes the black screen.
+    setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
     settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
@@ -189,16 +202,32 @@ private fun buildSpotifyWebView(
     val clientId = SpotifyAuth.effectiveClientId(SettingsStore.load(prefs))
     val url = SpotifyAuth.buildAuthorizeUrl(clientId, pending)
     var didLoad = false
+    Log.d(TAG, "build: client=$clientId url=$url")
 
     webChromeClient = object : android.webkit.WebChromeClient() {
         override fun onProgressChanged(view: WebView, newProgress: Int) {
+            Log.d(TAG, "progress $newProgress")
             onProgress(newProgress, newProgress >= 100)
+        }
+
+        override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+            Log.w(TAG, "console[${message.sourceId()}] ${message.message()}")
+            return true
         }
     }
 
     webViewClient = object : WebViewClient() {
+        override fun onPageStarted(view: WebView, pageUrl: String, favicon: android.graphics.Bitmap?) {
+            Log.d(TAG, "pageStarted $pageUrl")
+        }
+
+        override fun onPageFinished(view: WebView, pageUrl: String) {
+            Log.d(TAG, "pageFinished $pageUrl title=${view.title}")
+        }
+
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val uri: Uri = request.url
+            Log.d(TAG, "override? $uri")
             if (uri.scheme == "cadence" && uri.host == "spotify-callback") {
                 // Interception means we're done with this WebView; kill it so a
                 // later retry loads a fresh sign-in page.
@@ -231,6 +260,7 @@ private fun buildSpotifyWebView(
         ): WebResourceResponse? = null
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+            Log.w(TAG, "receivedError mainFrame=${request.isForMainFrame} code=${error.errorCode} ${error.description} url=${request.url}")
             // Only surface top-frame failures; sub-resource errors are common and
             // don't necessarily break the page.
             if (request.isForMainFrame) {
@@ -245,7 +275,12 @@ private fun buildSpotifyWebView(
     post {
         if (!didLoad) {
             didLoad = true
+            // `post` runs on the main handler after the view is attached, so the
+            // load happens once the WebView has a window.
+            Log.d(TAG, "post: loading $url")
             loadUrl(url)
         }
     }
 }
+
+private const val TAG = "SpotifyWebView"

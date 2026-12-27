@@ -95,10 +95,18 @@ object SpotifyAuth {
                 .post(body)
                 .build()
             OkHttpClient().newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return false
-                val json = JSONObject(response.body.string().orEmpty())
+                val body = response.body.string().orEmpty()
+                if (!response.isSuccessful) {
+                    android.util.Log.e(
+                        "SpotifyAuth",
+                        "code exchange HTTP ${response.code}: ${body.take(200)}"
+                    )
+                    return false
+                }
+                val json = JSONObject(body)
                 val access = json.getString("access_token")
-                val refresh = if (json.has("refresh_token")) json.getString("refresh_token") else settings.spotifyRefreshToken
+                val hadRefresh = json.has("refresh_token")
+                val refresh = if (hadRefresh) json.getString("refresh_token") else settings.spotifyRefreshToken
                 val now = System.currentTimeMillis()
                 SettingsStore.save(
                     prefs.edit(),
@@ -107,6 +115,10 @@ object SpotifyAuth {
                         spotifyRefreshToken = refresh,
                         spotifyTokenObtainedAt = now
                     )
+                )
+                android.util.Log.i(
+                    "SpotifyAuth",
+                    "code exchange ok: access=${access.length}c refresh_returned=$hadRefresh refresh_stored=${refresh.isNotBlank()}"
                 )
                 true
             }

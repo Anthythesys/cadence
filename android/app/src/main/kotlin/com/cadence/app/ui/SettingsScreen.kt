@@ -452,14 +452,25 @@ fun SettingsScreen(
         item {
             SectionHeader("Account")
         }
+        // Gated by feature flag below: hides the section from the UI while keeping
+        // the code paths intact. Spotify's web API currently 403s without a
+        // Premium app owner — see commit notes for details.
+        val showSpotifyAccount = false
+        if (showSpotifyAccount) {
         item {
             SettingsCard {
                 var showAdvanced by remember { mutableStateOf(settings.spotifyClientId.isNotBlank()) }
                 var clientId by remember { mutableStateOf(settings.spotifyClientId) }
 
                 // ── Connect (no client id needed: the app ships a default) ──
+                // Browser sign-in is the primary path: it works on low-memory / low-end
+                // GPUs where an embedded WebView can't rasterize Spotify's page (Chromium
+                // "tile memory limits exceeded" => blank). Same PKCE flow, one tap.
                 TextButton(
-                    onClick = { showSpotifyConnect = true },
+                    onClick = {
+                        val effective = settings.spotifyClientId.ifBlank { SpotifyAuth.DEFAULT_CLIENT_ID }
+                        startSpotifyOAuth(context, effective, scope, snackbarHostState, prefs)
+                    },
                     modifier = Modifier.padding(16.dp)
                 ) {
                     Row(
@@ -470,6 +481,19 @@ fun SettingsScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("Connect Spotify", style = MaterialTheme.typography.titleSmall)
                     }
+                }
+                // Optional: embedded in-app sign-in (no browser round trip). Best on
+                // capable phones; on low-memory devices the page can render blank, so
+                // it stays the secondary option.
+                TextButton(
+                    onClick = { showSpotifyConnect = true },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = "…or sign in in-app instead",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 // ── Advanced: use your own Spotify app (collapsed by default) ──
@@ -647,6 +671,7 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
         }
 
         item {

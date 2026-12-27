@@ -28,6 +28,7 @@ import com.cadence.app.recommend.ListeningHistory
 import com.cadence.app.recommend.RankerRunner
 import com.cadence.app.source.SearchCache
 import com.cadence.app.source.SpotifyTrackResolver
+import com.cadence.app.source.iTunesSearch
 import com.cadence.app.source.YouTubeMusicBackend
 import com.cadence.app.source.YouTubeSearch
 import com.cadence.app.source.genre.GenreCatalog
@@ -189,13 +190,17 @@ class CadenceApp : Application(), ImageLoaderFactory {
     val youtubeSearch: YouTubeSearch by lazy {
         YouTubeSearch(cache = SearchCache(File(fileDir, "search_cache.json")))
     }
+    val iTunesSearch: iTunesSearch by lazy {
+        iTunesSearch(cache = SearchCache(File(fileDir, "itunes_search_cache.json")))
+    }
     val discoveryRepository: DiscoveryRepository by lazy {
         DiscoveryRepository(
             filesDir = fileDir,
             search = youtubeSearch,
+            iTunesSearch = iTunesSearch,
             // Artist-sourced hits can inherit a known local genre; genre-sourced
             // hits are tagged with their query genre by the repository itself.
-            genreLookup = { title, artist ->
+            genreLookup = { title: String, artist: String ->
                 runCatching { genreCatalog.get(title, artist)?.genre }.getOrNull()
             }
         )

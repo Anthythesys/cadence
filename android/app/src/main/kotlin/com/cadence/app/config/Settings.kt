@@ -63,7 +63,11 @@ object SettingsStore {
             ?: AppSettings()
 
     fun save(prefs: SharedPreferences.Editor, settings: AppSettings) {
-        prefs.putString(KEY_SETTINGS, json.encodeToString(settings))
+        // Apply within save so a bare `save(prefs.edit(), …)` (e.g. the Spotify token
+        // exchange) actually persists: a SharedPreferences.Editor whose changes are
+        // never applied/committed is silently lost, which previously dropped the
+        // freshly-exchanged access/refresh tokens.
+        prefs.putString(KEY_SETTINGS, json.encodeToString(settings)).apply()
     }
 }
 

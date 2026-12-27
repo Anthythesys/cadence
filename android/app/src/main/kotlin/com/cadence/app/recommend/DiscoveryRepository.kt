@@ -1,10 +1,13 @@
 package com.cadence.app.recommend
 
 import com.cadence.app.source.SearchHit
+import com.cadence.app.source.iTunesSearch
 import com.cadence.app.source.YouTubeSearch
 import com.cadence.app.source.genre.CatalogEntry
 import com.cadence.app.playback.SongFilters
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -90,6 +93,8 @@ private fun normalizeGenre(value: String): String =
 class DiscoveryRepository(
     private val filesDir: File,
     private val searchFn: suspend (String) -> List<SearchHit>,
+    /** Optional free-public-API search backend; when absent, discovery falls back to [searchFn]. */
+    private val iTunesSearch: iTunesSearch? = null,
     private val json: Json = Json { ignoreUnknownKeys = true },
     private val now: () -> Long = System::currentTimeMillis,
     private val genreLookup: (title: String, artist: String) -> String? = { _, _ -> null },
@@ -114,11 +119,12 @@ class DiscoveryRepository(
     constructor(
         filesDir: File,
         search: YouTubeSearch,
+        iTunesSearch: iTunesSearch? = null,
         json: Json = Json { ignoreUnknownKeys = true },
         now: () -> Long = System::currentTimeMillis,
         genreLookup: (title: String, artist: String) -> String? = { _, _ -> null },
         isDisliked: (title: String, artist: String) -> Boolean = { _, _ -> false }
-    ) : this(filesDir, search::search, json, now, genreLookup, isDisliked)
+    ) : this(filesDir, search::search, iTunesSearch, json, now, genreLookup, isDisliked)
 
     private val cacheFile = File(filesDir, "discovery_cache.json")
 
@@ -542,14 +548,23 @@ class DiscoveryRepository(
             .take(max)
             .toList()
 
-    private suspend fun safeSearch(query: String): List<SearchHit> =
+    private suspend fun safeSearch(query: String): List<SearchHit> {
         try {
-            searchFn(query)
+            // Try iTunes first (free public API, no OAuth/Premium requirement).
+            iTunesSearch?.let { it ->
+                val iTunesResult = runCatching { it.search(query) }
+                if (iTunesResult.isSuccess && iTunesResult.getOrNull()?.isNotEmpty() == true) {
+                    return iTunesResult.getOrNull()?.take(50) ?: emptyList()
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            emptyList()
+            // Fall through to YouTube below
         }
+        // Fall back to YouTube Music search.
+        return runCatching { withContext(Dispatchers.IO) { searchFn(query) } }.getOrElse { emptyList() }
+    }
 
     /** Two tracks clash when they share an artist, or both have the same known genre. */
     private fun clashes(a: DiscoveryTrack?, b: DiscoveryTrack): Boolean {
