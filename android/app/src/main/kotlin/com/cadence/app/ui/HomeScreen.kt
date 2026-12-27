@@ -1,8 +1,11 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.cadence.app.ui
 
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -911,7 +914,11 @@ fun HomeScreen(
                     RecentPlayedRow(entry = entry,
                         onClick = { playEntryListCallback(listOf(entry)) },
                         onLike = { likeEntry(it) },
-                        onHide = { hideEntry(it) })
+                        onHide = { hideEntry(it) },
+                        app = app,
+                        controller = controller,
+                        onOpenQueue = onOpenQueue,
+                        onNotice = { swipeMessage.value = it })
                 }
             }
         }
@@ -929,7 +936,11 @@ fun HomeScreen(
                 ) {
                     items(newReleasesList, key = { entry -> "newrelease_${entry.trackId}" }) { entry ->
                         RecentPlayedRow(entry = entry,
-                            onClick = { playEntryListCallback(listOf(entry)) })
+                            onClick = { playEntryListCallback(listOf(entry)) },
+                            app = app,
+                            controller = controller,
+                            onOpenQueue = onOpenQueue,
+                            onNotice = { swipeMessage.value = it })
                     }
                 }
             }
@@ -1044,7 +1055,11 @@ fun HomeScreen(
                                     SpeedDialSongTile(
                                         song = song,
                                         thumbnails = speedDialThumbnails,
-                                        onClick = { onSpeedDialSongPlay(song) }
+                                        onClick = { onSpeedDialSongPlay(song) },
+                                        app = app,
+                                        controller = controller,
+                                        onOpenQueue = onOpenQueue,
+                                        onNotice = { swipeMessage.value = it }
                                     )
                                 }
                             }
@@ -1075,12 +1090,16 @@ fun HomeScreen(
                 RecentPlayedRow(entry = entry,
                     onClick = { playEntryListCallback(listOf(entry)) },
                     onLike = { likeEntry(it) },
-                    onHide = { hideEntry(it) })
+                    onHide = { hideEntry(it) },
+                    app = app,
+                    controller = controller,
+                    onOpenQueue = onOpenQueue,
+                    onNotice = { swipeMessage.value = it })
             }
         }
     }
 
-    // Transient swipe feedback (liked / hidden for 3 days).
+    // Transient feedback (liked / hidden for 3 days, song actions).
     swipeMessage.value?.let { message ->
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Snackbar(modifier = Modifier.padding(16.dp)) { Text(message) }
@@ -1196,28 +1215,54 @@ private fun PlaylistCoverTile(playlist: Playlist, onClick: () -> Unit) {
 private fun SpeedDialSongTile(
     song: PlaylistSong,
     thumbnails: Map<String, String> = emptyMap(),
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    app: CadenceApp? = null,
+    controller: PlaybackController? = null,
+    onOpenQueue: () -> Unit = {},
+    onNotice: (String) -> Unit = {}
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally,
-           modifier = Modifier.clickable(onClick = onClick).fillMaxWidth()) {
-        Box(modifier = Modifier.size(64.dp).clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center) {
-            val artworkUrl = Artwork.resolve(song.id, song.thumbnailUrl) { id -> thumbnails[id] }
-            artworkUrl?.let { url ->
-                AsyncImage(
-                    model = url,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(64.dp).clip(CircleShape)
+    var menuExpanded by remember { mutableStateOf(false) }
+    Box {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .then(
+                    if (app != null) {
+                        Modifier.combinedClickable(onClick = onClick, onLongClick = { menuExpanded = true })
+                    } else Modifier.clickable(onClick = onClick)
                 )
+                .fillMaxWidth()
+        ) {
+            Box(modifier = Modifier.size(64.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center) {
+                val artworkUrl = Artwork.resolve(song.id, song.thumbnailUrl) { id -> thumbnails[id] }
+                artworkUrl?.let { url ->
+                    AsyncImage(
+                        model = url,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(64.dp).clip(CircleShape)
+                    )
+                }
+                // No icon placeholder — plain colored circle when no image
             }
-            // No icon placeholder — plain colored circle when no image
+            Spacer(Modifier.height(4.dp))
+            Text(song.title, style = MaterialTheme.typography.labelSmall,
+                 maxLines = 1, overflow = TextOverflow.Ellipsis,
+                 modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
         }
-        Spacer(Modifier.height(4.dp))
-        Text(song.title, style = MaterialTheme.typography.labelSmall,
-             maxLines = 1, overflow = TextOverflow.Ellipsis,
-             modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        app?.let { cadenceApp ->
+            SongActionsMenu(
+                expanded = menuExpanded,
+                onDismiss = { menuExpanded = false },
+                song = song,
+                app = cadenceApp,
+                controller = controller,
+                onOpenQueue = onOpenQueue,
+                onNotice = onNotice
+            )
+        }
     }
 }
 
@@ -1227,8 +1272,14 @@ private fun RecentPlayedRow(
     onClick: () -> Unit,
     onLike: ((ListeningHistory.Entry) -> Unit)? = null,
     /** Swipe right-to-left: hide from recommendations for a few days. */
-    onHide: ((ListeningHistory.Entry) -> Unit)? = null
+    onHide: ((ListeningHistory.Entry) -> Unit)? = null,
+    /** When present, long-pressing the row opens the shared song actions menu. */
+    app: CadenceApp? = null,
+    controller: PlaybackController? = null,
+    onOpenQueue: () -> Unit = {},
+    onNotice: (String) -> Unit = {}
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     // Swipes are only offered where a row actually supports an action; a row with
     // no callbacks ("New from your artists") must stay a plain tappable card,
     // otherwise the reveal animation promises a like/hide that does nothing.
@@ -1274,10 +1325,17 @@ private fun RecentPlayedRow(
         }
 
         ElevatedCard(
-            onClick = onClick,
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer { translationX = swipeOffset }
+                .then(
+                    if (app != null) {
+                        Modifier.combinedClickable(
+                            onClick = onClick,
+                            onLongClick = { menuExpanded = true }
+                        )
+                    } else Modifier.clickable(onClick = onClick)
+                )
                 .then(
                     if (swipeEnabled) {
                         Modifier.pointerInput(Unit) {
@@ -1332,6 +1390,17 @@ private fun RecentPlayedRow(
                  tint = MaterialTheme.colorScheme.primary,
                  modifier = Modifier.size(20.dp))
         }
+        }
+        app?.let { cadenceApp ->
+            SongActionsMenu(
+                expanded = menuExpanded,
+                onDismiss = { menuExpanded = false },
+                song = playlistSongFromEntry(entry),
+                app = cadenceApp,
+                controller = controller,
+                onOpenQueue = onOpenQueue,
+                onNotice = onNotice
+            )
         }
     }
 }

@@ -49,6 +49,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -686,7 +687,12 @@ fun PlaylistsScreen(
                     AddSongToPlaylistDialog(
                         song = pendingSong,
                         playlistRepository = playlistRepository,
-                        onAdded = { playlistRevision++ },
+                        onAdded = {
+                            playlistRevision++
+                            scope.launch {
+                                playlists = withContext(Dispatchers.IO) { playlistRepository.load() }
+                            }
+                        },
                         onDismiss = { pendingAddSong = null }
                     )
                 }
@@ -810,7 +816,7 @@ private fun PlaylistCard(
 
 /** Dialog to create a new playlist. */
 @Composable
-private fun NewPlaylistDialog(
+internal fun NewPlaylistDialog(
     name: String,
     onNameChange: (String) -> Unit,
     onCreate: () -> Unit,
@@ -1164,15 +1170,16 @@ private fun PlaylistSongCard(
 
 /** Dialog to add [song] to an existing or newly created playlist. */
 @Composable
-private fun AddSongToPlaylistDialog(
+internal fun AddSongToPlaylistDialog(
     song: PlaylistSong,
     playlistRepository: PlaylistRepository,
     onAdded: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var newPlaylistName by remember { mutableStateOf("") }
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
-    
+
     val playlists by produceState<List<Playlist>>(emptyList()) {
         value = withContext(Dispatchers.IO) { playlistRepository.load() }
     }
@@ -1216,13 +1223,18 @@ private fun AddSongToPlaylistDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                if (selectedPlaylistId != null) {
-                    playlistRepository.addSong(selectedPlaylistId!!, song)
-                    onAdded()
-                    onDismiss()
-                } else if (newPlaylistName.isNotBlank()) {
-                    val newPly = playlistRepository.create(newPlaylistName)
-                    playlistRepository.addSong(newPly.id, song)
+                val existingId = selectedPlaylistId
+                val name = newPlaylistName.trim()
+                if (existingId == null && name.isEmpty()) return@TextButton
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        if (existingId != null) {
+                            playlistRepository.addSong(existingId, song)
+                        } else {
+                            val newPly = playlistRepository.create(name)
+                            playlistRepository.addSong(newPly.id, song)
+                        }
+                    }
                     onAdded()
                     onDismiss()
                 }
@@ -1559,6 +1571,11 @@ private fun SyntheticPlaylistScreen(
 ) {
     val scope = rememberCoroutineScope()
     var songs by remember { mutableStateOf<List<SyntheticSong>>(emptyList()) }
+    var showCreatePlaylist by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var pendingAddSong by remember { mutableStateOf<PlaylistSong?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val isDownloads = kind == SyntheticPlaylistKind.DOWNLOADS
 
     // Read the backing store off the main thread (both reads touch disk).
     LaunchedEffect(kind) {
@@ -1622,6 +1639,45 @@ private fun SyntheticPlaylistScreen(
             Spacer(Modifier.size(8.dp))
             Text("Play", style = MaterialTheme.typography.titleMedium)
         }
+        if (isDownloads) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { showCreatePlaylist = true },
+                    modifier = Modifier.weight(1f),
+                    enabled = songs.isNotEmpty() && !busy
+                ) {
+                    Text("Create playlist")
+                }
+                OutlinedButton(
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            val playlistSongs = withContext(Dispatchers.IO) {
+                                app.downloadRepository.load().map { dl ->
+                                    PlaylistSong(
+                                        id = dl.id,
+                                        title = dl.title,
+                                        artist = dl.artist,
+                                        thumbnailUrl = dl.thumbnailUrl,
+                                        localUri = app.downloadRepository.localPath(dl.id)
+                                    )
+                                }
+                            }
+                            notice.value = downloadOnlineSongs(app, playlistSongs)
+                            busy = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = songs.isNotEmpty() && !busy
+                ) {
+                    Text(if (busy) "Downloading…" else "Download playlist")
+                }
+            }
+        }
         Spacer(Modifier.height(4.dp))
         Text(
             text = countTextFor(songs.size),
@@ -1662,12 +1718,61 @@ private fun SyntheticPlaylistScreen(
                 songs.forEach { song ->
                     SyntheticSongRow(
                         song = song,
-                        onPlay = { playSongs(listOf(song), app, controller, notice, scope) }
+                        onPlay = { playSongs(listOf(song), app, controller, notice, scope) },
+                        onAddToPlaylist = if (isDownloads) {
+                            {
+                                pendingAddSong = PlaylistSong(
+                                    id = song.id,
+                                    title = song.title,
+                                    artist = song.artist,
+                                    thumbnailUrl = song.thumbnailUrl,
+                                    localUri = app.downloadRepository.localPath(song.id)
+                                )
+                            }
+                        } else null
                     )
                 }
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+
+    if (showCreatePlaylist) {
+        NewPlaylistDialog(
+            name = newPlaylistName,
+            onNameChange = { newPlaylistName = it },
+            onCreate = {
+                val name = newPlaylistName.trim()
+                if (name.isEmpty()) return@NewPlaylistDialog
+                showCreatePlaylist = false
+                newPlaylistName = ""
+                scope.launch {
+                    val created = withContext(Dispatchers.IO) {
+                        val playlistSongs = app.downloadRepository.load().map { dl ->
+                            PlaylistSong(
+                                id = dl.id,
+                                title = dl.title,
+                                artist = dl.artist,
+                                thumbnailUrl = dl.thumbnailUrl,
+                                localUri = app.downloadRepository.localPath(dl.id)
+                            )
+                        }
+                        app.playlistRepository.create(name, playlistSongs)
+                    }
+                    notice.value = "Created \"${created.name}\" with ${created.songs.size} ${if (created.songs.size == 1) "song" else "songs"}"
+                }
+            },
+            onCancel = { showCreatePlaylist = false }
+        )
+    }
+
+    pendingAddSong?.let { song ->
+        AddSongToPlaylistDialog(
+            song = song,
+            playlistRepository = app.playlistRepository,
+            onAdded = { notice.value = "Added \"${song.title}\" to playlist" },
+            onDismiss = { pendingAddSong = null }
+        )
     }
 }
 
@@ -1675,7 +1780,8 @@ private fun SyntheticPlaylistScreen(
 @Composable
 private fun SyntheticSongRow(
     song: SyntheticSong,
-    onPlay: () -> Unit
+    onPlay: () -> Unit,
+    onAddToPlaylist: (() -> Unit)? = null
 ) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1731,6 +1837,11 @@ private fun SyntheticSongRow(
                 }
             }
             Spacer(Modifier.size(8.dp))
+            if (onAddToPlaylist != null) {
+                IconButton(onClick = onAddToPlaylist) {
+                    Icon(Icons.Default.Add, contentDescription = "Add ${song.title} to playlist")
+                }
+            }
             FilledTonalIconButton(onClick = onPlay) {
                 Icon(Icons.Default.PlayArrow, contentDescription = "Play ${song.title}")
             }
