@@ -1,0 +1,156 @@
+namespace cadence_resolver
+
+/// Deterministic in-memory test doubles for the resolver's four effects.
+/// They live in the package so the same wiring can be reused from a JNI host.
+pub struct FetchCall {
+    pub video_id: str,
+    pub nonce: u64
+}
+
+pub struct BackendState {
+    pub succeed_after: u64
+    pub url: str
+    pub calls: Vec<FetchCall>
+}
+
+pub service StreamBackend.Control {
+    fn calls() -> Vec<FetchCall>
+    fn calls_len() -> u64
+    fn nonces() -> Vec<u64>
+}
+
+fn backend_state(succeed_after: u64, url: str) -> std.sync.Shared<std.sync.Mutex<BackendState>> {
+    std.sync.Shared.new_mutex<BackendState>(BackendState {
+        succeed_after,
+        url: url.clone(),
+        calls: Vec.new<FetchCall>()
+    })
+}
+
+pub layer StreamBackend.Scripted(succeed_after: u64, url: str):
+    StreamBackend, StreamBackend.Control
+{
+    let state: std.sync.Shared<std.sync.Mutex<BackendState>> = backend_state(succeed_after, url)
+
+    fn fetch(video_id: str, nonce: u64) -> str fails { NoPlayableStream } {
+        let outcome = std.sync.Shared.with_mutex<BackendState,
+            Result<str, NoPlayableStream>>(state, |mut s: BackendState| {
+            s.calls.push(FetchCall { video_id: video_id.clone(), nonce })
+            if s.calls.len() <= s.succeed_after {
+                .Err(NoPlayableStream { video_id: video_id.clone(), reason: "transient" })
+            } else {
+                .Ok(s.url.clone())
+            }
+        })
+        match outcome {
+            .Ok(url) => url,
+            .Err(e) => fail e
+        }
+    }
+
+    fn calls() -> Vec<FetchCall> {
+        std.sync.Shared.with_mutex<BackendState, Vec<FetchCall>>(state, |mut s: BackendState| {
+            s.calls.clone()
+        })
+    }
+
+    fn calls_len() -> u64 {
+        std.sync.Shared.with_mutex<BackendState, u64>(state, |mut s: BackendState| {
+            s.calls.len()
+        })
+    }
+
+    fn nonces() -> Vec<u64> {
+        std.sync.Shared.with_mutex<BackendState, Vec<u64>>(state, |mut s: BackendState| {
+            let out = Vec.new<u64>()
+            for c in s.calls {
+                out.push(c.nonce)
+            }
+            out
+        })
+    }
+}
+
+pub service CredentialRefresher.Control {
+    fn count() -> u64
+}
+
+pub layer CredentialRefresher.Counting(): CredentialRefresher, CredentialRefresher.Control {
+    let counter: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0)
+
+    fn refresh() -> () {
+        std.sync.Shared.with_mutex<u64, ()>(counter, |mut n: u64| { n += 1 })
+    }
+
+    fn count() -> u64 {
+        std.sync.Shared.with_mutex<u64, u64>(counter, |mut n: u64| { n })
+    }
+}
+
+pub layer ClientFailureStore.Memory(): ClientFailureStore {
+    let entries: std.sync.Shared<std.sync.Mutex<Map<str, u64>>> =
+        std.sync.Shared.new_mutex<Map<str, u64>>(Map.new<str, u64>())
+
+    fn get(video_id: str, now_ms: u64) -> bool {
+        std.sync.Shared.with_mutex<Map<str, u64>, bool>(entries, |mut m: Map<str, u64>| {
+            match m.lookup(video_id) {
+                .Some(expiry) => if now_ms >= expiry {
+                    let _ = m.remove(video_id)
+                    false
+                } else {
+                    true
+                },
+                .None => false
+            }
+        })
+    }
+
+    fn put(video_id: str, expires_at_ms: u64) -> () {
+        std.sync.Shared.with_mutex<Map<str, u64>, ()>(entries, |mut m: Map<str, u64>| {
+            m.insert(video_id.clone(), expires_at_ms)
+        })
+    }
+
+    fn clear() -> () {
+        std.sync.Shared.with_mutex<Map<str, u64>, ()>(entries, |mut m: Map<str, u64>| {
+            m.clear()
+        })
+    }
+}
+
+fn fake_clock_state(start_ms: u64) -> std.sync.Shared<std.sync.Mutex<u64>> {
+    std.sync.Shared.new_mutex<u64>(start_ms)
+}
+
+pub service Clock.FakeControl {
+    fn advance(delta_ms: u64) -> ()
+    fn set_now_ms(value_ms: u64) -> ()
+    fn reading_ms() -> u64
+}
+
+pub layer Clock.Fake(start_ms: u64): Clock, Clock.FakeControl {
+    let now: std.sync.Shared<std.sync.Mutex<u64>> = fake_clock_state(start_ms)
+
+    fn now_ms() -> u64 {
+        std.sync.Shared.with_mutex<u64, u64>(now, |mut n: u64| { n })
+    }
+
+    fn advance(delta_ms: u64) -> () {
+        std.sync.Shared.with_mutex<u64, ()>(now, |mut n: u64| { n += delta_ms })
+    }
+
+    fn set_now_ms(value_ms: u64) -> () {
+        std.sync.Shared.with_mutex<u64, ()>(now, |mut n: u64| { n = value_ms })
+    }
+
+    fn reading_ms() -> u64 {
+        std.sync.Shared.with_mutex<u64, u64>(now, |mut n: u64| { n })
+    }
+}
+
+/// Production clock: std.perf.now_ns needs no host capability.
+pub layer Clock.Host: Clock {
+    fn now_ms() -> u64 {
+        std.perf.now_ns() / 1000000
+    }
+}

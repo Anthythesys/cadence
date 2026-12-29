@@ -1,0 +1,180 @@
+namespace cadence_resolver
+
+/// Port of policy/resolver.py (ResilientStreamResolver) to Blood.
+///
+/// All host authority crosses the services below. There is deliberately no
+/// `std.sys.Fs`, `.Db`, `.Net` or FFI anywhere in this package: the positive
+/// cache holds resolved stream URLs in memory only and can never persist them
+/// to disk. `caps: []` in package.blood enforces that at the package boundary.
+///
+/// Time is monotonic milliseconds (u64), matching the Kotlin resolver's
+/// elapsedRealtime-based TTLs.
+@derive(Show)
+pub struct CachedUrl {
+    pub url: str,
+    pub expires_at_ms: u64
+}
+
+@derive(Show)
+pub struct NoPlayableStream {
+    pub video_id: str,
+    pub reason: str
+}
+
+@derive(Show)
+pub struct Failure {
+    pub video_id: str,
+    pub cause: str
+}
+
+/// Produces a playable URL for a video_id, or reports no playable stream.
+pub service StreamBackend {
+    fn fetch(video_id: str, nonce: u64) -> str fails { NoPlayableStream }
+}
+
+/// Rotates visitor-data / PoToken / client credentials.
+pub service CredentialRefresher {
+    fn refresh() -> ()
+}
+
+/// Short-TTL negative cache keyed by video_id.
+pub service ClientFailureStore {
+    fn get(video_id: str, now_ms: u64) -> bool
+    fn put(video_id: str, expires_at_ms: u64) -> ()
+    fn clear() -> ()
+}
+
+/// Monotonic clock in milliseconds.
+pub service Clock {
+    fn now_ms() -> u64
+}
+
+@derive(Show)
+pub enum Call {
+    ResolveHit { video_id: str }
+    ResolveNegHit { video_id: str }
+    ResolveSuccess1st { video_id: str }
+    ResolveRecovery { video_id: str }
+    ResolveSuccessRetry { video_id: str }
+    ResolveFailureAfterRetry { video_id: str }
+    CachePut { video_id: str, ttl_ms: u64 }
+    CacheNegPut { video_id: str, ttl_ms: u64 }
+    Invalidate { video_id: str }
+    Refresh
+}
+
+pub struct Resolver {
+    pub cache_ttl_ms: u64 = 600000
+    pub negative_ttl_ms: u64 = 300000
+    positive_cache: Map<str, CachedUrl>
+    calls: Vec<Call>
+}
+
+pub fn Resolver.new(
+    cache_ttl_ms: u64 = 600000,
+    negative_ttl_ms: u64 = 300000
+) -> Resolver {
+    Resolver {
+        cache_ttl_ms,
+        negative_ttl_ms,
+        positive_cache: Map.new<str, CachedUrl>(),
+        calls: Vec.new<Call>()
+    }
+}
+
+pub fn Resolver.calls(r: view Resolver) -> Vec<Call> {
+    r.calls.clone()
+}
+
+pub fn Resolver.cached_url(r: view Resolver, video_id: str) -> Option<CachedUrl> {
+    r.positive_cache.get_cloned(video_id)
+}
+
+/// Resolve a video_id to a playable URL, applying the resilience policy:
+///   1. Positive cache hit (within TTL) returns immediately.
+///   2. Negative cache hit fast-fails with NoPlayableStream("negative_cache").
+///   3. First backend.fetch(video_id, nonce=0).
+///   4. Recovery: clear negative cache, refresh credentials, retry once with a
+///      fresh nonce. On failure, cache negatively and fail with Failure.
+pub fn Resolver.resolve(mut r: Resolver, video_id: str) -> str
+    needs { StreamBackend, CredentialRefresher, ClientFailureStore, Clock }
+    fails { NoPlayableStream, Failure }
+{
+    let now = Clock.now_ms()
+
+    // 1. Positive cache
+    match r.positive_cache.lookup(video_id) {
+        .Some(cached) => if now < cached.expires_at_ms {
+            r.calls.push(Call.ResolveHit { video_id: video_id.clone() })
+            return cached.url
+        },
+        .None => {}
+    }
+
+    // 2. Negative cache
+    if ClientFailureStore.get(video_id, now) {
+        r.calls.push(Call.ResolveNegHit { video_id: video_id.clone() })
+        fail NoPlayableStream { video_id: video_id.clone(), reason: "negative_cache" }
+    }
+
+    // 3. First attempt
+    match try StreamBackend.fetch(video_id, 0) {
+        .Ok(url) => {
+            r.cache_positive(video_id, url.clone())
+            r.calls.push(Call.ResolveSuccess1st { video_id: video_id.clone() })
+            return url
+        },
+        .Err(_) => {}
+    }
+
+    // 4. Recovery path: exactly one refresh + retry
+    r.calls.push(Call.ResolveRecovery { video_id: video_id.clone() })
+    ClientFailureStore.clear()
+    CredentialRefresher.refresh()
+
+    // Deterministic, nonzero fresh nonce derived from monotonic time.
+    let new_nonce = (now % 2147483648) + 1
+    match try StreamBackend.fetch(video_id, new_nonce) {
+        .Ok(url) => {
+            r.cache_positive(video_id, url.clone())
+            r.calls.push(Call.ResolveSuccessRetry { video_id: video_id.clone() })
+            url
+        },
+        .Err(_) => {
+            r.cache_negative(video_id)
+            r.calls.push(Call.ResolveFailureAfterRetry { video_id: video_id.clone() })
+            fail Failure { video_id: video_id.clone(), cause: "refresh_and_retry_exhausted" }
+        }
+    }
+}
+
+/// Drop positive entry for video_id (negative eviction is via refresh/TTL).
+pub fn Resolver.invalidate(mut r: Resolver, video_id: str) -> () {
+    let _ = r.positive_cache.remove(video_id.clone())
+    r.calls.push(Call.Invalidate { video_id: video_id.clone() })
+}
+
+/// Rotate credentials and clear the negative cache so future resolves retry.
+pub fn Resolver.refresh(mut r: Resolver) -> ()
+    needs { CredentialRefresher, ClientFailureStore }
+{
+    r.calls.push(Call.Refresh)
+    CredentialRefresher.refresh()
+    ClientFailureStore.clear()
+}
+
+fn Resolver.cache_positive(mut r: Resolver, video_id: str, url: str) -> ()
+    needs { Clock }
+{
+    let now = Clock.now_ms()
+    r.positive_cache.insert(video_id.clone(), CachedUrl { url: url.clone(), expires_at_ms: now + r.cache_ttl_ms })
+    r.calls.push(Call.CachePut { video_id: video_id.clone(), ttl_ms: r.cache_ttl_ms })
+}
+
+fn Resolver.cache_negative(mut r: Resolver, video_id: str) -> ()
+    needs { Clock, ClientFailureStore }
+{
+    let now = Clock.now_ms()
+    ClientFailureStore.put(video_id, now + r.negative_ttl_ms)
+    r.calls.push(Call.CacheNegPut { video_id: video_id.clone(), ttl_ms: r.negative_ttl_ms })
+}

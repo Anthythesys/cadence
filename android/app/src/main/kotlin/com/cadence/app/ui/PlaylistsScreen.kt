@@ -92,7 +92,6 @@ import com.cadence.app.recommend.ListeningHistory
 import com.cadence.app.recommend.topGenresFrom
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.runCatching
@@ -127,18 +126,25 @@ fun PlaylistsScreen(
     var newPlaylistName by remember { mutableStateOf("") }
     var showPlaylistSongs by remember { mutableStateOf(false) }
 
+    val scope = rememberCoroutineScope()
+
     // Let the agent open a playlist by id or exact name.
     DisposableEffect(Unit) {
         com.cadence.app.agent.AgentRuntime.registerUi(
             com.cadence.app.agent.AgentRuntime.AgentUi(
                 selectPlaylist = { key ->
-                    val match = runBlocking(Dispatchers.IO) {
-                        runCatching { app.playlistRepository.load() }.getOrDefault(emptyList())
-                            .firstOrNull { it.id == key || it.name.equals(key, ignoreCase = true) }
-                    }
-                    if (match != null) {
-                        selectedPlaylistId = match.id
-                        showPlaylistSongs = true
+                    // Run the disk load on the composition scope: no thread blocks,
+                    // state is written back on the main thread (same pattern as the
+                    // cover-picker below). The agent request returns immediately.
+                    scope.launch {
+                        val match = withContext(Dispatchers.IO) {
+                            runCatching { app.playlistRepository.load() }.getOrDefault(emptyList())
+                                .firstOrNull { it.id == key || it.name.equals(key, ignoreCase = true) }
+                        }
+                        if (match != null) {
+                            selectedPlaylistId = match.id
+                            showPlaylistSongs = true
+                        }
                     }
                 }
             )
@@ -171,7 +177,6 @@ fun PlaylistsScreen(
 
     val downloadRepository: DownloadRepository = app.downloadRepository
     val playlistRepository: PlaylistRepository = app.playlistRepository
-    val scope = rememberCoroutineScope()
     var pendingAddSong by remember { mutableStateOf<PlaylistSong?>(null) }
     var confirmDeletePlaylist by remember { mutableStateOf<Playlist?>(null) }
 

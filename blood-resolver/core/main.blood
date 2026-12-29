@@ -1,0 +1,24 @@
+namespace cadence_resolver
+
+/// Small self-contained demonstration of the Blood resolver core.
+pub fn main() -> u8 {
+    provide {
+        StreamBackend.Scripted(1, "https://example.com/stream"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(7000)
+    } {
+        let r = Resolver.new()
+        let outcome: Result<str, u8> = try { Result.Ok(r.resolve("demo")?) } catch {
+            NoPlayableStream { .. } => Result.Err(1u8)
+            Failure { .. } => Result.Err(1u8)
+        }
+        let ok = outcome.is_ok()
+            && CredentialRefresher.Control.count() == 1
+            && StreamBackend.Control.calls_len() == 2
+            && r.cached_url("demo").is_some()
+            && r.calls().len() == 3
+        r.refresh()
+        if ok && CredentialRefresher.Control.count() == 2 { 0 } else { 1 }
+    }
+}

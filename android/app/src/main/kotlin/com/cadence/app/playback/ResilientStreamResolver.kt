@@ -25,7 +25,9 @@ class ResilientStreamResolver(
     private val urlCache: StreamUrlCache,
     negativeCacheTtlMillis: Long = 60_000L,
     private val clock: () -> Long = { System.currentTimeMillis() },
-    internal var nonceGenerator: () -> String = { java.util.UUID.randomUUID().toString() }
+    internal var nonceGenerator: () -> String = { java.util.UUID.randomUUID().toString() },
+    /** Optional native (Blood) policy implementation; null = pure Kotlin policy. */
+    private val nativeDelegate: BloodResolverBridge? = null
 ) {
     // Negative cache: videoId -> timestamp when it was marked failed
     private val negativeCache = mutableMapOf<String, Long>()
@@ -50,14 +52,48 @@ class ResilientStreamResolver(
             )
         }
 
-        // 2. Honour the negative cache for repeated immediate failures
+        // 2. Native (Blood) policy: it owns the negative cache, the retry and
+        //    the credential refresh. Falls through to the Kotlin policy when
+        //    the feature flag is off.
+        if (nativeDelegate != null) {
+            return resolveNative(videoId)
+        }
+
+        // 3. Honour the negative cache for repeated immediate failures
         if (isNegativelyCached(videoId)) {
             return ResolverResult.Failure("Recently failed; retry later")
         }
 
-        // 3. First attempt with current excluded clients
+        // 4. First attempt with current excluded clients
         val excluded = clientFailureStore.failedClients(videoId)
         return tryFirstResolve(videoId, nonceGenerator(), excluded)
+    }
+
+    /**
+     * Resolve through the native (Blood) policy when it is enabled.
+     *
+     * The Blood core owns the retry/refresh/negative-cache state machine; the
+     * Kotlin policy above stays as the fallback (and as the default, since the
+     * native path is behind a feature flag that is OFF by default).
+     */
+    private suspend fun resolveNative(videoId: String): ResolverResult {
+        val delegate = nativeDelegate ?: return ResolverResult.Failure("native_unavailable")
+        return when (val result = delegate.resolve(videoId)) {
+            is ResolverResult.Success -> {
+                // Keep the shared Kotlin URL cache warm so a later flag flip
+                // (or a native failure) still finds the URL without a network hit.
+                urlCache.put(
+                    videoId,
+                    result.url,
+                    result.source,
+                    result.expiresAtMillis,
+                    result.headers,
+                    result.loudnessDb
+                )
+                result
+            }
+            is ResolverResult.Failure -> result
+        }
     }
 
     private suspend fun tryFirstResolve(

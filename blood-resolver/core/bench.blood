@@ -1,0 +1,57 @@
+namespace cadence_resolver
+
+/// Cold miss on a fresh resolver: one instant fetch + positive-cache put.
+/// Exercises only the policy state machine (instant in-memory services, no
+/// network/FFI) — the sliver the native core replaces versus the Kotlin
+/// ResilientStreamResolver. A real resolve is dominated by the backend HTTP
+/// round-trip, which lives on the host either way.
+pub fn bench_resolve_cold(mut b: std.perf.Bencher) -> u64 {
+    let sink: u64 = 0
+    provide {
+        StreamBackend.Scripted(0, "https://bench.example/stream"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(1000)
+    } {
+        while b.step() {
+            let r = Resolver.new()
+            let out: Result<str, u8> = try { Result.Ok(r.resolve("cold_vid")?) } catch {
+                NoPlayableStream { .. } => Result.Err(1u8)
+                Failure { .. } => Result.Err(1u8)
+            }
+            sink = sink.wrapping_add(match out {
+                .Ok(u) => std.text.len(u),
+                .Err(_) => 0u64
+            })
+        }
+    }
+    sink
+}
+
+/// Warm hit on a persistent resolver: the fast path (cache lookup + TTL check).
+pub fn bench_resolve_hit(mut b: std.perf.Bencher) -> u64 {
+    let sink: u64 = 0
+    provide {
+        StreamBackend.Scripted(0, "https://bench.example/stream"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(1000)
+    } {
+        let r = Resolver.new()
+        let _warm: Result<str, u8> = try { Result.Ok(r.resolve("hit_vid")?) } catch {
+            NoPlayableStream { .. } => Result.Err(1u8)
+            Failure { .. } => Result.Err(1u8)
+        }
+        while b.step() {
+            let out: Result<str, u8> = try { Result.Ok(r.resolve("hit_vid")?) } catch {
+                NoPlayableStream { .. } => Result.Err(1u8)
+                Failure { .. } => Result.Err(1u8)
+            }
+            sink = sink.wrapping_add(match out {
+                .Ok(u) => std.text.len(u),
+                .Err(_) => 0u64
+            })
+        }
+    }
+    sink
+}

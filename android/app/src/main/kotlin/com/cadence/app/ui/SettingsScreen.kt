@@ -403,6 +403,7 @@ fun SettingsScreen(
                     persist(withToken)
                     app.syncAgentServer()
                 }
+                }
                 if (settings.agentApiEnabled) {
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                     AutomationTokenRow(
@@ -421,6 +422,21 @@ fun SettingsScreen(
                             app.syncAgentServer()
                         }
                     )
+                }
+                item {
+                    SettingsCard {
+                        SettingSwitchRow(
+                            label = "Use Blood resolver",
+                            subtitle = if (settings.useBloodResolver) {
+                                "Native decision core; Kotlin owns I/O; OFF by default on release builds"
+                            } else {
+                                "Standard Kotlin resolver; native core available on arm64 / API 28+ via toggle"
+                            },
+                            checked = settings.useBloodResolver
+                        ) { on ->
+                            persist(settings.copy(useBloodResolver = on))
+                        }
+                    }
                 }
             }
         }

@@ -1,0 +1,242 @@
+namespace cadence_resolver
+
+/// Port of policy/tests/test_resolver.py (9 behavioral tests) plus
+/// Blood-specific property checks.
+fn contains_op(calls: Vec<Call>, name: str) -> bool {
+    for c in calls {
+        if std.text.show(c).contains(name) { return true }
+    }
+    false
+}
+
+// A — fail once then succeed
+test "fail_once_then_succeed" {
+    provide {
+        StreamBackend.Scripted(1, "https://example.com/stream"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(7000)
+    } {
+        let r = Resolver.new()
+        let url = r.resolve("vid_abc")?
+        assert url == "https://example.com/stream"
+        assert StreamBackend.Control.calls_len() == 2
+        let nonces = StreamBackend.Control.nonces()
+        assert nonces[0] == 0 && nonces[1] != 0
+        assert CredentialRefresher.Control.count() == 1
+
+        // Cached: second resolve performs no backend call
+        let url2 = r.resolve("vid_abc")?
+        assert url2 == url
+        assert StreamBackend.Control.calls_len() == 2
+    }
+}
+
+// B — second resolve is a cache hit
+test "second_resolve_is_cache_hit" {
+    provide {
+        StreamBackend.Scripted(0, "https://example.com/stream"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(7000)
+    } {
+        let r = Resolver.new()
+        let r1 = r.resolve("vid_xyz")?
+        let r2 = r.resolve("vid_xyz")?
+        assert r1 == r2
+        assert StreamBackend.Control.calls_len() == 1
+    }
+}
+
+// C — two consecutive failures => Failure after one refresh + one retry
+test "two_consecutive_failures" {
+    provide {
+        StreamBackend.Scripted(std.u64.MAX, "https://example.com/stream"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(7000)
+    } {
+        let r = Resolver.new()
+        let outcome: Result<str, bool> = try { Result.Ok(r.resolve("vid_fail")?) } catch {
+            Failure { .. } => Result.Err(true)
+            NoPlayableStream { .. } => Result.Err(false)
+        }
+        assert outcome.is_err()
+        assert StreamBackend.Control.calls_len() == 2
+        assert CredentialRefresher.Control.count() == 1
+        let nonces = StreamBackend.Control.nonces()
+        assert nonces[0] == 0 && nonces[1] != 0
+    }
+}
+
+// D — negative cache prevents immediate third call
+test "negative_cache_prevents_immediate_third_call" {
+    provide {
+        StreamBackend.Scripted(std.u64.MAX, "https://example.com/stream"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(7000)
+    } {
+        let r = Resolver.new()
+        let first: Result<str, bool> = try { Result.Ok(r.resolve("vid_block")?) } catch {
+            Failure { .. } => Result.Err(true)
+            NoPlayableStream { .. } => Result.Err(false)
+        }
+        assert first.is_err()
+
+        let second: Result<str, str> = try { Result.Ok(r.resolve("vid_block")?) } catch {
+            NoPlayableStream { reason, .. } => Result.Ok(reason)
+            Failure { .. } => Result.Err("wrong_error")
+        }
+        assert second.unwrap_or("") == "negative_cache"
+        assert StreamBackend.Control.calls_len() == 2
+    }
+}
+
+// E — explicit refresh clears negative cache and rotates credentials
+test "refresh_clears_negative_cache" {
+    provide {
+        StreamBackend.Scripted(std.u64.MAX, "https://example.com/stream"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(7000)
+    } {
+        let r = Resolver.new(600000, 10000)
+        let first: Result<str, bool> = try { Result.Ok(r.resolve("vid_retry_later")?) } catch {
+            Failure { .. } => Result.Err(true)
+            NoPlayableStream { .. } => Result.Err(false)
+        }
+        assert first.is_err()
+        assert StreamBackend.Control.calls_len() == 2
+
+        Clock.FakeControl.advance(11000)
+        r.refresh()
+        assert CredentialRefresher.Control.count() == 2
+
+        let second: Result<str, bool> = try { Result.Ok(r.resolve("vid_retry_later")?) } catch {
+            Failure { .. } => Result.Err(true)
+            NoPlayableStream { .. } => Result.Err(false)
+        }
+        assert second.is_err()
+        assert StreamBackend.Control.calls_len() == 4
+    }
+}
+
+// F1 — positive TTL expiry via fake clock (no sleeps)
+test "positive_ttl_expiry" {
+    provide {
+        StreamBackend.Scripted(0, "https://example.com/refreshed"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(1000)
+    } {
+        let r = Resolver.new(50000, 300000)
+        let r1 = r.resolve("vid_ttl")?
+        assert r1 == "https://example.com/refreshed"
+        let _ = r.resolve("vid_ttl")?
+        assert StreamBackend.Control.calls_len() == 1
+
+        Clock.FakeControl.advance(51000)
+        let r3 = r.resolve("vid_ttl")?
+        assert r3 == r1
+        assert StreamBackend.Control.calls_len() == 2
+    }
+}
+
+// F2 — negative TTL expiry via fake clock
+test "negative_ttl_expiry" {
+    provide {
+        StreamBackend.Scripted(std.u64.MAX, "https://example.com/stream"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(2000)
+    } {
+        let r = Resolver.new(600000, 10000)
+        let first: Result<str, bool> = try { Result.Ok(r.resolve("vid_neg")?) } catch {
+            Failure { .. } => Result.Err(true)
+            NoPlayableStream { .. } => Result.Err(false)
+        }
+        assert first.is_err()
+        assert StreamBackend.Control.calls_len() == 2
+
+        let blocked: Result<str, bool> = try { Result.Ok(r.resolve("vid_neg")?) } catch {
+            NoPlayableStream { .. } => Result.Err(true)
+            Failure { .. } => Result.Err(false)
+        }
+        assert blocked.is_err()
+        assert StreamBackend.Control.calls_len() == 2
+
+        Clock.FakeControl.advance(11000)
+        let again: Result<str, bool> = try { Result.Ok(r.resolve("vid_neg")?) } catch {
+            Failure { .. } => Result.Err(true)
+            NoPlayableStream { .. } => Result.Err(false)
+        }
+        assert again.is_err()
+        assert StreamBackend.Control.calls_len() == 4
+    }
+}
+
+// G — no persistent storage: positive cache is in-memory only (also enforced by caps: [])
+test "no_persistent_storage" {
+    provide {
+        StreamBackend.Scripted(0, "https://example.com/stream"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(5000)
+    } {
+        let r = Resolver.new()
+        let url = r.resolve("vid_nostore")?
+        let cached = r.cached_url("vid_nostore")
+        assert cached.is_some()
+        assert cached.unwrap_or(CachedUrl { url: "", expires_at_ms: 0 }).url == url
+    }
+}
+
+// H — calls log records the recovery sequence
+test "calls_log_integrity" {
+    provide {
+        StreamBackend.Scripted(1, "https://example.com/stream"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(7000)
+    } {
+        let r = Resolver.new()
+        let _ = r.resolve("vid_audit")?
+        let calls = r.calls()
+        assert contains_op(calls, "ResolveRecovery")
+        assert contains_op(calls, "ResolveSuccessRetry")
+        assert contains_op(calls, "CachePut")
+        assert !contains_op(calls, "ResolveNegHit")
+        assert !contains_op(calls, "ResolveFailureAfterRetry")
+    }
+}
+
+/// Property: across arbitrary clock advances and resolve sequences, every
+/// resolve issues at most 2 backend fetches, and a successful resolve always
+/// caches an unexpired URL in memory.
+test "resolve_bounds_and_cache_invariant" (seed: u64, mut t: std.Tape) {
+    provide {
+        StreamBackend.Scripted(t.pick(3), "https://example.com/stream"),
+        CredentialRefresher.Counting,
+        ClientFailureStore.Memory,
+        Clock.Fake(1000)
+    } {
+        let r = Resolver.new(60000, 10000)
+        for _ in 0..t.pick(12) {
+            if t.pick(3) == 0 { Clock.FakeControl.advance(t.pick(70000)) }
+            if t.pick(5) == 0 { r.refresh() }
+            let before = StreamBackend.Control.calls_len()
+            let outcome: Result<str, bool> = try { Result.Ok(r.resolve("vid_prop")?) } catch {
+                Failure { .. } => Result.Err(false)
+                NoPlayableStream { .. } => Result.Err(false)
+            }
+            assert StreamBackend.Control.calls_len() - before <= 2
+            if outcome.is_ok() {
+                let cached = r.cached_url("vid_prop")
+                assert cached.is_some()
+                assert cached.unwrap_or(CachedUrl { url: "", expires_at_ms: 0 }).url
+                    == "https://example.com/stream"
+            }
+        }
+    }
+}

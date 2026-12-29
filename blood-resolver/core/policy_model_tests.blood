@@ -1,0 +1,107 @@
+namespace cadence_resolver
+
+/// Model-checking the recovery policy from docs/BUG_ANALYSIS.md:
+/// "after a resolution stall, credentials must be refreshed before any retry".
+/// The `buggy: true` configuration models the original Meld-style resolver
+/// (retry without refresh) so we can prove the checker catches that bug.
+@derive(Copy, Eq, Hash, Show)
+pub struct PolicyState {
+    pub tries: u8 = 0u8
+    pub refreshed: bool = false
+    pub negative: bool = false
+    pub cached: bool = false
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum PolicyAction {
+    FirstFail
+    FirstSucceed
+    Refresh
+    RetryFail
+    RetrySucceed
+    ExpireNeg
+}
+
+@derive(Copy)
+pub struct RecoveryModel {
+    pub buggy: bool = false
+}
+
+impl verify.Model<PolicyState, PolicyAction> for RecoveryModel {
+    fn init(_m: Self, mut out: Vec<PolicyState>) {
+        out.push(PolicyState {})
+    }
+
+    fn actions(m: Self, s: PolicyState, mut out: Vec<PolicyAction>) {
+        if s.negative {
+            out.push(PolicyAction.ExpireNeg)
+            out.push(PolicyAction.Refresh)
+        } else if s.tries == 0u8 {
+            out.push(PolicyAction.FirstFail)
+            out.push(PolicyAction.FirstSucceed)
+            out.push(PolicyAction.Refresh)
+        } else if s.tries == 1u8 {
+            // The fixed policy only allows a retry once credentials were rotated.
+            if m.buggy || s.refreshed {
+                out.push(PolicyAction.RetryFail)
+                out.push(PolicyAction.RetrySucceed)
+            }
+            out.push(PolicyAction.Refresh)
+        } else if s.tries == 2u8 {
+            out.push(PolicyAction.Refresh)
+        }
+    }
+
+    fn step(_m: Self, s: PolicyState, a: PolicyAction) -> Option<PolicyState> {
+        match a {
+            PolicyAction.FirstSucceed => Option.Some(PolicyState {
+                tries: 1u8, refreshed: s.refreshed, negative: false, cached: true
+            }),
+            PolicyAction.FirstFail => Option.Some(PolicyState {
+                tries: 1u8, refreshed: s.refreshed, negative: false, cached: false
+            }),
+            PolicyAction.Refresh => Option.Some(PolicyState {
+                tries: 0u8, refreshed: true, negative: false, cached: s.cached
+            }),
+            PolicyAction.RetrySucceed => Option.Some(PolicyState {
+                tries: s.tries + 1u8, refreshed: s.refreshed, negative: false, cached: true
+            }),
+            PolicyAction.RetryFail => Option.Some(PolicyState {
+                tries: s.tries + 1u8, refreshed: s.refreshed, negative: true, cached: false
+            }),
+            PolicyAction.ExpireNeg => Option.Some(PolicyState {
+                tries: 0u8, refreshed: s.refreshed, negative: false, cached: s.cached
+            })
+        }
+    }
+
+    fn check(_m: Self, s: PolicyState, mut broken: Vec<verify.FailureId>) {
+        if s.tries >= 2u8 && !s.refreshed {
+            broken.push(verify.FailureId.invariant(
+                "recovery", verify.FailureKind.Custom("retry_before_refresh")
+            ))
+        }
+        if s.cached && s.negative {
+            broken.push(verify.FailureId.invariant(
+                "cache", verify.FailureKind.Custom("positive_and_negative_cached")
+            ))
+        }
+        if s.tries > 2u8 {
+            broken.push(verify.FailureId.invariant(
+                "recovery", verify.FailureKind.Custom("unbounded_retries")
+            ))
+        }
+    }
+}
+
+test "recovery policy never retries before refresh" {
+    let spec = verify.spec<RecoveryModel, PolicyState, PolicyAction>(RecoveryModel { buggy: false })
+    let report = spec.try_explore(.{ name: "recovery_fixed" })
+    report.verdict.assert_proved()
+}
+
+test "checker catches the original stall bug (retry without refresh)" {
+    let spec = verify.spec<RecoveryModel, PolicyState, PolicyAction>(RecoveryModel { buggy: true })
+    let report = spec.try_explore(.{ name: "recovery_buggy" })
+    report.verdict.assert_violated()
+}

@@ -160,6 +160,10 @@ class CadencePlayerService : MediaLibraryService() {
             // Re-apply volume for the newly active item (loudness may now be known).
             applyVolumeNormalization()
 
+            // Warm the stream cache for the tracks that come after this one so
+            // the next hand-off (auto or user) starts without a resolution round-trip.
+            prefetchUpcomingStreams()
+
             // Auto-queue: if enabled and we're near the end, fill from local pool.
             attemptAutoQueue()
         }
@@ -342,6 +346,9 @@ class CadencePlayerService : MediaLibraryService() {
             addSession(session)
             // Fall back to the last explicit output if that device is still connected.
             restorePreferredAudioOutput()
+            // Pre-warm the stream cache for the upcoming tracks so pressing play
+            // (or the first hand-off) does not stall on a resolution round-trip.
+            prefetchUpcomingStreams()
             return session
         }
     }
@@ -642,6 +649,36 @@ class CadencePlayerService : MediaLibraryService() {
 
     private fun MediaItem?.songArtistOr(fallback: String): String =
         this?.mediaMetadata?.artist?.toString()?.takeIf { it.isNotBlank() } ?: fallback
+
+    /**
+     * Warms the stream-URL cache for the next [AppSettings.streamPrefetchCount]
+     * online tracks queued after the current one, so an item hand-off is a cache
+     * hit instead of a fresh Innertube round-trip (making transitions near-instant).
+     * `resolver.resolve` is a no-op on a cache hit, so repeated calls are cheap and
+     * self-throttle. The ids are read on the calling (main) thread; the actual
+     * resolves run in [serviceScope].
+     */
+    private fun prefetchUpcomingStreams() {
+        val exoPlayer = player ?: return
+        val resolver = resolver ?: return
+        val count = settings?.streamPrefetchCount ?: 2
+        if (count <= 0) return
+        val ids = StreamPrefetch
+            .upcomingIndices(exoPlayer.currentMediaItemIndex, exoPlayer.mediaItemCount, count)
+            .map { exoPlayer.getMediaItemAt(it) }
+            .filter { it.localConfiguration?.uri?.scheme == "app" }
+            .map { it.mediaId }
+            .filter { it.isNotBlank() }
+        if (ids.isEmpty()) return
+        Log.d(tag, "Prefetching ${ids.size} upcoming stream(s)")
+        serviceScope.launch {
+            ids.forEach { id ->
+                // Warm the cache; the result is intentionally discarded — the real
+                // playback read will find it already in StreamUrlCache.
+                runCatching { resolver.resolve(id) }
+            }
+        }
+    }
 
     private fun buildPlayer(streamResolver: ResilientStreamResolver): ExoPlayer {
         val httpFactory = DefaultHttpDataSource.Factory().apply {

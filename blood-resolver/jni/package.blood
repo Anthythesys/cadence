@@ -1,0 +1,14 @@
+Package {
+    name: "cadence_resolver_jni"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "cadence_resolver", source: .Path { path: "../core" } }]
+    ffi: Ffi {
+        symbols: [
+            "Java_com_cadence_app_playback_BloodResolverNative_create",
+            "Java_com_cadence_app_playback_BloodResolverNative_resolve",
+            "Java_com_cadence_app_playback_BloodResolverNative_destroy",
+            "@indirect"
+        ]
+    }
+}

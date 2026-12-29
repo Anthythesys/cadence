@@ -14,7 +14,8 @@ class StreamUrlCache(
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val data = LinkedHashMap<String, CachedEntry>()
-    private val ttlMillis = ttlMinutes * 60 * 1000L
+    // Positive-cache TTL in ms; exposed for the native resolver's cacheTtlMs.
+    internal val ttlMillis = ttlMinutes * 60 * 1000L
 
     /** Get an unexpired cached value, or null. */
     fun get(videoId: String): CachedUrl? {

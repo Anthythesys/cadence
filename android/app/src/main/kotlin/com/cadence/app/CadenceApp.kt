@@ -19,6 +19,8 @@ import com.cadence.app.data.ThumbnailCache
 import com.cadence.app.playback.ClientFailureStore
 import com.cadence.app.playback.CrashHandler
 import com.cadence.app.playback.CredentialRefresher
+import com.cadence.app.playback.BloodResolverBridge
+import com.cadence.app.playback.BloodResolverSupport
 import com.cadence.app.playback.QueueRepository
 import com.cadence.app.playback.ResilientStreamResolver
 import com.cadence.app.playback.StreamUrlCache
@@ -177,11 +179,32 @@ class CadenceApp : Application(), ImageLoaderFactory {
     val queueRepository: QueueRepository by lazy { QueueRepository(fileDir, json) }
     val history: ListeningHistory by lazy { ListeningHistory(historyFile, json) }
     val resolver: ResilientStreamResolver by lazy {
+        // Experimental native (Blood) policy. Release: OFF unless the user opts in
+        // via settings. Debug: ON by default so the native core is exercised on
+        // test builds (arm64/API 28+), guarded by availability.
+        val isDebug = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val useNative = runCatching {
+            val settings = SettingsStore.load(
+                getSharedPreferences("com.cadence.app.prefs", android.content.Context.MODE_PRIVATE)
+            )
+            val available = BloodResolverSupport.isAvailable()
+            android.util.Log.i("BloodResolver", "decision: useBloodResolver=${settings.useBloodResolver} isDebug=$isDebug available=$available")
+            (settings.useBloodResolver || isDebug) && available
+        }.getOrDefault(false)
         ResilientStreamResolver(
             backend = backend,
             credentialRefresher = backend as CredentialRefresher,
             clientFailureStore = backend as ClientFailureStore,
-            urlCache = cache
+            urlCache = cache,
+            nativeDelegate = if (useNative) {
+                BloodResolverBridge(
+                    backend = backend,
+                    credentialRefresher = backend as CredentialRefresher,
+                    clientFailureStore = backend as ClientFailureStore,
+                    cacheTtlMs = cache.ttlMillis,
+                    negativeTtlMs = 60_000L
+                )
+            } else null
         ).also {
             // InnerTube expects a 16-char client playback nonce (cpn=), not a UUID.
             it.nonceGenerator = { generateClientPlaybackNonce() }

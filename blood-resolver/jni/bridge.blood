@@ -1,0 +1,236 @@
+namespace cadence_resolver_jni
+
+/// JNI bridge for the pure Blood resolver core.
+/// The Kotlin side implements four static host methods on
+/// `com.cadence.app.playback.BloodResolverHost` (clock, backend fetch,
+/// credential refresh, negative cache). All TLS, HTTP, WebView PoToken and
+/// Android platform authority stays on the Kotlin side; Blood only owns the
+/// resilience policy and its in-memory positive cache.
+/// Positive URLs never leave memory: they live in the boxed `Resolver` behind
+/// an opaque `u64` handle and are handed back to Java as a jbyteArray.
+const HOST_CLASS: str = "com/cadence/app/playback/BloodResolverHost"
+
+fn jbytes_of(env: jni.JniEnv, s: str) -> jni.JByteArray
+    needs { std.Unsafe, jni.JniCall }
+    fails { jni.JniError }
+{
+    let data = std.bytes.of_str(s)
+    let arr = jni.new_byte_array(env, data.len().to_i32())?
+    jni.set_byte_array_region(env, arr, 0, data)?
+    arr
+}
+
+fn str_of_jbytes(env: jni.JniEnv, arr: jni.JByteArray) -> str
+    needs { std.Unsafe, jni.JniCall }
+    fails { jni.JniError }
+{
+    let n = jni.get_array_length(env, arr)?
+    if n < 0 || n > 1048576 {
+        fail jni.JniError.Failed { code: -1 }
+    }
+    let buf = std.bytes.Bytes.with_capacity(n.to_u64())
+    let slice = buf.slice_mut(0, n.to_u64())
+    jni.get_byte_array_region(env, arr, 0, mut slice)?
+    std.text.from_utf8_lossy(slice)
+}
+
+fn clear_exception(env: jni.JniEnv) -> ()
+    needs { std.Unsafe, jni.JniCall }
+{
+    let pending = try jni.exception_check(env)
+    match pending {
+        .Ok(true) => match try jni.exception_clear(env) {
+            .Ok(()) => {}
+            .Err(_) => {}
+        },
+        _ => {}
+    }
+}
+
+/// Wire format: [status: u8][len: u32 le][utf8 payload]
+/// 0 = Success (url), 1 = NoPlayableStream (reason), 2 = Failure (cause),
+/// 3 = JNI/host error, 4 = invalid handle.
+fn encode_result(status: u8, payload: str) -> Vec<u8> {
+    let body = std.bytes.of_str(payload)
+    let out = Vec.new<u8>()
+    out.push(status)
+    out.push_u32_le(body.len().to_u32())
+    out.push_bytes(body.view_of())
+    out
+}
+
+pub layer cadence_resolver.Clock.Jni(env_raw: u64): cadence_resolver.Clock
+    needs { std.Unsafe, jni.JniCall }
+{
+    fn now_ms() -> u64 {
+        let env = jni.JniEnv.from_raw(env_raw)
+        let call: Result<i64, i64> = try {
+            let cls = jni.find_class(env, HOST_CLASS)?
+            let mid = jni.get_static_method_id(env, cls, "nowMs", "()J")?
+            Result.Ok(jni.call_static_long_method_a(env, cls, mid, [])?)
+        } catch { e => Result.Err(-1i64) }
+        clear_exception(env)
+        match call {
+            .Ok(ms) => if ms < 0 { 0 } else { ms.to_u64() },
+            .Err(_) => 0
+        }
+    }
+}
+
+pub layer cadence_resolver.StreamBackend.Jni(env_raw: u64): cadence_resolver.StreamBackend
+    needs { std.Unsafe, jni.JniCall }
+{
+    fn fetch(video_id: str, nonce: u64) -> str
+        fails { cadence_resolver.NoPlayableStream }
+    {
+        let env = jni.JniEnv.from_raw(env_raw)
+        let call: Result<jni.JObject, jni.JObject> = try {
+            let cls = jni.find_class(env, HOST_CLASS)?
+            let mid = jni.get_static_method_id(env, cls, "fetch", "([BJ)[B")?
+            let vid = jbytes_of(env, video_id)?
+            let args = [
+                jni.JValue.from_obj(vid.as_object()),
+                jni.JValue.from_i64(nonce.to_i64())
+            ]
+            Result.Ok(jni.call_static_object_method_a(env, cls, mid, args)?)
+        } catch { e => Result.Err(jni.JObject.null()) }
+        clear_exception(env)
+        match call {
+            .Ok(obj) if !obj.is_null() => {
+                let out = try str_of_jbytes(env, jni.JByteArray.from_raw(obj.raw()))
+                match out {
+                    .Ok(url) => url,
+                    .Err(_) => fail cadence_resolver.NoPlayableStream {
+                        video_id: video_id.clone(),
+                        reason: "jni_bad_url_bytes"
+                    }
+                }
+            },
+            _ => fail cadence_resolver.NoPlayableStream {
+                video_id: video_id.clone(),
+                reason: "jni_no_playable_stream"
+            }
+        }
+    }
+}
+
+pub layer cadence_resolver.CredentialRefresher.Jni(env_raw: u64):
+    cadence_resolver.CredentialRefresher
+    needs { std.Unsafe, jni.JniCall }
+{
+    fn refresh() -> () {
+        let env = jni.JniEnv.from_raw(env_raw)
+        let _call: Result<(), ()> = try {
+            let cls = jni.find_class(env, HOST_CLASS)?
+            let mid = jni.get_static_method_id(env, cls, "refresh", "()V")?
+            jni.call_static_void_method_a(env, cls, mid, [])?
+            Result.Ok(())
+        } catch { e => Result.Err(()) }
+        clear_exception(env)
+    }
+}
+
+pub layer cadence_resolver.ClientFailureStore.Jni(env_raw: u64):
+    cadence_resolver.ClientFailureStore
+    needs { std.Unsafe, jni.JniCall }
+{
+    fn get(video_id: str, now_ms: u64) -> bool {
+        let env = jni.JniEnv.from_raw(env_raw)
+        let call: Result<bool, bool> = try {
+            let cls = jni.find_class(env, HOST_CLASS)?
+            let mid = jni.get_static_method_id(env, cls, "negativeGet", "([BJ)Z")?
+            let vid = jbytes_of(env, video_id)?
+            let args = [
+                jni.JValue.from_obj(vid.as_object()),
+                jni.JValue.from_i64(now_ms.to_i64())
+            ]
+            Result.Ok(jni.call_static_boolean_method_a(env, cls, mid, args)?)
+        } catch { e => Result.Err(false) }
+        clear_exception(env)
+        call.unwrap_or(false)
+    }
+
+    fn put(video_id: str, expires_at_ms: u64) -> () {
+        let env = jni.JniEnv.from_raw(env_raw)
+        let _call: Result<(), ()> = try {
+            let cls = jni.find_class(env, HOST_CLASS)?
+            let mid = jni.get_static_method_id(env, cls, "negativePut", "([BJ)V")?
+            let vid = jbytes_of(env, video_id)?
+            let args = [
+                jni.JValue.from_obj(vid.as_object()),
+                jni.JValue.from_i64(expires_at_ms.to_i64())
+            ]
+            jni.call_static_void_method_a(env, cls, mid, args)?
+            Result.Ok(())
+        } catch { e => Result.Err(()) }
+        clear_exception(env)
+    }
+
+    fn clear() -> () {
+        let env = jni.JniEnv.from_raw(env_raw)
+        let _call: Result<(), ()> = try {
+            let cls = jni.find_class(env, HOST_CLASS)?
+            let mid = jni.get_static_method_id(env, cls, "negativeClear", "()V")?
+            jni.call_static_void_method_a(env, cls, mid, [])?
+            Result.Ok(())
+        } catch { e => Result.Err(()) }
+        clear_exception(env)
+    }
+}
+
+@export("Java_com_cadence_app_playback_BloodResolverNative_create")
+pub fn native_create(_env_raw: u64, _cls: u64, cache_ttl_ms: u64, negative_ttl_ms: u64) -> u64 {
+    let r = cadence_resolver.Resolver.new(cache_ttl_ms, negative_ttl_ms)
+    match std.hot.try_box_new_shared<cadence_resolver.Resolver>(r) {
+        .Ok(handle) => handle,
+        .Err(_) => 0u64
+    }
+}
+
+@export("Java_com_cadence_app_playback_BloodResolverNative_resolve")
+pub fn native_resolve(env_raw: u64, _cls: u64, handle: u64, vid_raw: u64) -> u64 {
+    provide { std.Unsafe } {
+        provide { jni.JniCall } {
+            let env = jni.JniEnv.from_raw(env_raw)
+            let vid_arr = jni.JByteArray.from_raw(vid_raw)
+            let response: Vec<u8> = match std.hot.try_with_box_mut<
+                cadence_resolver.Resolver, Vec<u8>>(handle, |mut r| {
+                let vid = str_of_jbytes(env, vid_arr) ?? ""
+                provide {
+                    cadence_resolver.Clock.Jni(env_raw),
+                    cadence_resolver.StreamBackend.Jni(env_raw),
+                    cadence_resolver.CredentialRefresher.Jni(env_raw),
+                    cadence_resolver.ClientFailureStore.Jni(env_raw)
+                } {
+                    let outcome: Result<str, Vec<u8>> = try {
+                        Result.Ok(r.resolve(vid)?)
+                    } catch {
+                        cadence_resolver.NoPlayableStream { reason, .. } =>
+                            Result.Err(encode_result(1u8, reason))
+                        cadence_resolver.Failure { cause, .. } =>
+                            Result.Err(encode_result(2u8, cause))
+                    }
+                    match outcome {
+                        .Ok(url) => encode_result(0u8, url),
+                        .Err(bytes) => bytes
+                    }
+                }
+            }) {
+                .Some(bytes) => bytes,
+                .None => encode_result(4u8, "invalid_handle")
+            }
+            match try jni.new_byte_array(env, response.len().to_i32()) {
+                .Err(_) => 0u64,
+                .Ok(arr) => match try jni.set_byte_array_region(env, arr, 0, response) {
+                    .Ok(()) => arr.raw(),
+                    .Err(_) => 0u64
+                }
+            }
+        }
+    }
+}
+
+@export("Java_com_cadence_app_playback_BloodResolverNative_destroy")
+pub fn native_destroy(_env_raw: u64, _cls: u64, handle: u64) -> () {
+    let _ = std.hot.try_box_drop<cadence_resolver.Resolver>(handle)
+}

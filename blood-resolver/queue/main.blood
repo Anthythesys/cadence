@@ -1,0 +1,44 @@
+namespace cadence_queue
+
+/// Self-contained self-check for the queue core. Pure: no I/O, no clock.
+/// Exits 0 when the corrected behaviour holds and the buggy reference still
+/// reproduces the app's drift.
+pub fn main() -> u8 {
+    // Production path: the corrected reorder keeps the playhead on the song.
+    let q = Queue.new()
+    q.enqueue("a")
+    q.enqueue("b")
+    q.enqueue("c")
+    q.replace_all(["a", "b", "c"], 1, 0) // playhead on b (index 1)
+    q.reorder(2, 0) // move c to the front; playhead must stay on b
+    match q.current() {
+        Option.Some(id) => {
+            if id != "b" || !q.invariants_ok() {
+                return 1
+            }
+        },
+        Option.None => return 1
+    }
+    let _ = q.remove("a")
+    q.clear()
+    if !q.invariants_ok() || q.items.len() != 0 {
+        return 1
+    }
+
+    // Reference: the current Kotlin move arithmetic drifts the playhead off the
+    // playing song (the bug the model checker demonstrates). This arm is a
+    // canary: if reorder_app ever returns "b" here, the reference has
+    // diverged from the app's behaviour.
+    let qa = Queue.new()
+    qa.replace_all(["a", "b", "c"], 1, 0) // playhead on b
+    qa.reorder_app(2, 0) // move c to the front using the app's arithmetic
+    match qa.current() {
+        Option.Some(id) => {
+            if id != "a" {
+                return 1
+            }
+        },
+        Option.None => return 1
+    }
+    0
+}

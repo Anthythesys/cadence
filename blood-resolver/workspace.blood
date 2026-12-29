@@ -1,0 +1,4 @@
+Workspace {
+    members: ["core", "jni", "queue"]
+    toolchain: "0.0.26"
+}

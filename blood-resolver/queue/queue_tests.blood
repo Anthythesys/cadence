@@ -1,0 +1,131 @@
+namespace cadence_queue
+
+/// Extract the playhead id as a plain str ("" for an empty queue) so tests can
+/// assert on it directly.
+fn cur_id(q: view Queue) -> str {
+    match q.current() {
+        Option.Some(id) => id,
+        Option.None => ""
+    }
+}
+
+fn three() -> Queue {
+    let q = Queue.new()
+    q.enqueue("a")
+    q.enqueue("b")
+    q.enqueue("c")
+    q
+}
+
+test "enqueue_dedups_by_id" {
+    let q = three()
+    assert q.enqueue("b") == false
+    assert q.items.len() == 3
+    assert q.enqueue("d") == true
+    assert q.items.len() == 4
+}
+
+test "enqueue_into_empty_starts_at_zero" {
+    let q = Queue.new()
+    assert q.enqueue("a") == true
+    assert q.index == 0
+    assert cur_id(q) == "a"
+}
+
+test "remove_resets_position_and_coerces_index" {
+    let q = three()
+    q.replace_all(["a", "b", "c"], 1, 1234) // position 1234, playhead b
+    assert q.position_ms == 1234
+    assert q.remove("a") == true
+    assert q.position_ms == 0
+    assert q.items.len() == 2
+    assert q.index == 1 // coerce(1, 2)
+}
+
+test "remove_current_advances_to_successor" {
+    let q = three()
+    q.replace_all(["a", "b", "c"], 1, 0) // playhead b
+    assert q.remove("b") == true
+    assert cur_id(q) == "c" // index 1 now points at c
+}
+
+test "remove_before_playhead_shifts_playing_id" {
+    // Faithful quirk of the app: removing a song before the playhead re-coerces
+    // the index but does NOT re-identify the playing song, so the playhead
+    // silently lands on a different id.
+    let q = three()
+    q.replace_all(["a", "b", "c"], 1, 0) // playhead b
+    assert q.remove("a") == true
+    assert cur_id(q) == "c" // was b, now c
+}
+
+test "reorder_preserves_playing_song" {
+    // Corrected interrupt-safe reorder: moving c to the front keeps the
+    // playhead on b.
+    let q = three()
+    q.replace_all(["a", "b", "c"], 1, 0) // playhead b (index 1)
+    assert q.reorder(2, 0) == true
+    assert q.items.len() == 3
+    assert q.invariants_ok()
+    assert cur_id(q) == "b"
+}
+
+test "reorder_app_is_not_interrupt_safe" {
+    // The current Kotlin move arithmetic drifts the playhead off the playing
+    // song when a song is moved to before it.
+    let q = three()
+    q.replace_all(["a", "b", "c"], 1, 0) // playhead b (index 1)
+    assert q.reorder_app(2, 0) == true
+    assert cur_id(q) == "a" // was b, now a  (drifted)
+}
+
+test "reorder_moving_after_is_safe_in_both" {
+    // Moving a song to after the playhead is safe under both formulas.
+    let qa = three()
+    qa.replace_all(["a", "b", "c"], 1, 0) // playhead b (index 1)
+    qa.reorder_app(0, 2) // move a after b
+    assert cur_id(qa) == "b"
+    let qb = three()
+    qb.replace_all(["a", "b", "c"], 1, 0)
+    qb.reorder(0, 2)
+    assert cur_id(qb) == "b"
+}
+
+test "reorder_out_of_bounds_is_noop" {
+    let q = three()
+    assert q.reorder(0, 5) == false
+    assert q.reorder(7, 0) == false
+    assert q.items.len() == 3
+}
+
+test "replace_all_coerces_index_and_sets_position" {
+    let q = three()
+    q.replace_all(["x", "y"], 9, 7)
+    assert q.index == 1 // coerce(9, 2)
+    assert q.position_ms == 7
+    assert q.items.len() == 2
+}
+
+test "clear_empties_queue" {
+    let q = three()
+    q.clear()
+    assert q.items.len() == 0
+    assert q.index == 0
+    assert cur_id(q) == ""
+}
+
+test "invariants_hold_after_a_mixed_sequence" {
+    let q = Queue.new()
+    q.enqueue("s1")
+    q.enqueue("s2")
+    q.enqueue("s3")
+    q.enqueue("s4")
+    q.replace_all(["s1", "s2", "s3", "s4"], 2, 55)
+    q.reorder(3, 0)
+    q.remove("s2")
+    q.enqueue("s5")
+    q.clear()
+    q.enqueue("solo")
+    assert q.invariants_ok()
+    assert cur_id(q) == "solo"
+}

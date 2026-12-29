@@ -45,7 +45,18 @@ data class AppSettings(
     val agentApiEnabled: Boolean = false,
     // Shared secret for the agent API. Empty means "generate one" (shown in
     // Settings next to the toggle); requests must send it as X-Cadence-Token.
-    val agentApiToken: String = ""
+    val agentApiToken: String = "",
+    // --- Experimental native resolver (Blood) ---
+    // OFF by default; when enabled on arm64 / API 28+, the retry/refresh policy
+    // runs in libcadence_resolver_jni.so instead of ResilientStreamResolver.kt.
+    val useBloodResolver: Boolean = false,
+    // --- Playback performance ---
+    // Number of upcoming online tracks whose stream URL is pre-resolved (warmed
+    // into StreamUrlCache) while the current one plays, so item transitions are
+    // a cache hit instead of a fresh Innertube round-trip. 0 disables prefetch.
+    // Defaults to 2: enough to make the next hand-off instant, small enough to
+    // keep bandwidth and rate-limit pressure bounded.
+    val streamPrefetchCount: Int = 2
 )
 
 private const val KEY_SETTINGS = "com.cadence.app.settings"

@@ -156,18 +156,25 @@ class QueueRepository(
         save(state.copy(index = newIndex, positionMs = 0L), filtered)
     }
 
-    /** Reorder song from → to, persisting the new order. */
+    /**
+     * Reorder song from → to, persisting the new order. The playhead tracks the
+     * currently-playing song by identity, so reordering never shifts the song
+     * the user is hearing (interrupt-safe). Mirrors the agent moveSong path.
+     */
     fun move(from: Int, to: Int) {
         val pair = load() ?: return
         val (state, songs) = pair
         if (from < 0 || from >= songs.size || to < 0 || to >= songs.size) return
+        // Identify the song at the playhead so the reorder can keep pointing at it.
+        val playingId = songs.getOrNull(state.index)?.id
         // Create mutable copy, remove from 'from', insert at 'to'
         var mutableSongs = songs.toMutableList()
         val removed = mutableSongs.removeAt(from)
         // Clamp 'to' to valid range [0, size-1] (after removal, size is original-1)
         val safeTo = kotlin.math.max(0, kotlin.math.min(to, mutableSongs.size - 1))
         mutableSongs.add(safeTo, removed)
-        val newIndex = coerceIndex(state.index - if (state.index > from) 1 else 0, mutableSongs.size)
+        // Re-point the playhead at the same song (by id); -1 → 0 if it vanished.
+        val newIndex = mutableSongs.indexOfFirst { it.id == playingId }.coerceAtLeast(0)
         save(state.copy(index = newIndex), mutableSongs)
     }
 

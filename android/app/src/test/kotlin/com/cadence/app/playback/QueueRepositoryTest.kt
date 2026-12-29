@@ -134,6 +134,50 @@ class QueueRepositoryTest {
         assertEquals(null, repo.load())
         assertEquals(null, repo.queueState.value, "empty dir: flow stays null after a failed load")
     }
+
+    @Test
+    fun `move keeps the playhead on the playing song when reordering before it`() {
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+        val repo = QueueRepository(tmpDir, json())
+        val songs = listOf(
+            QueuedSong(id = "a", title = "A", artist = "A", durationMs = 0, localUri = null, needsResolution = true),
+            QueuedSong(id = "b", title = "B", artist = "B", durationMs = 0, localUri = null, needsResolution = true),
+            QueuedSong(id = "c", title = "C", artist = "C", durationMs = 0, localUri = null, needsResolution = true)
+        )
+        repo.save(QueueState(index = 1, positionMs = 0L), songs) // playhead on b
+
+        // Drag c (index 2) to the front. The playhead must stay on b, not drift to a.
+        repo.move(2, 0)
+        val loaded = repo.load()
+        assertTrue(loaded != null, "move must leave a loadable file")
+        val (state, reordered) = loaded
+        assertEquals(listOf("c", "a", "b"), reordered.map { it.id }, "c moved to the front")
+        assertEquals(2, state.index, "playhead must follow the playing song b, not drift to a")
+        assertEquals("b", reordered[state.index].id, "the song at the playhead must still be the one that was playing")
+    }
+
+    @Test
+    fun `move follows the playing song when it is the item being moved`() {
+        tmpDir.deleteRecursively()
+        tmpDir.mkdirs()
+        val repo = QueueRepository(tmpDir, json())
+        val songs = listOf(
+            QueuedSong(id = "a", title = "A", artist = "A", durationMs = 0, localUri = null, needsResolution = true),
+            QueuedSong(id = "b", title = "B", artist = "B", durationMs = 0, localUri = null, needsResolution = true),
+            QueuedSong(id = "c", title = "C", artist = "C", durationMs = 0, localUri = null, needsResolution = true)
+        )
+        repo.save(QueueState(index = 1, positionMs = 0L), songs) // playhead on b
+
+        // Drag b itself to the front. The playhead must follow b to its new slot.
+        repo.move(1, 0)
+        val loaded = repo.load()
+        assertTrue(loaded != null, "move must leave a loadable file")
+        val (state, reordered) = loaded
+        assertEquals(listOf("b", "a", "c"), reordered.map { it.id }, "b moved to the front")
+        assertEquals(0, state.index, "playhead must follow b to its new position 0")
+        assertEquals("b", reordered[state.index].id)
+    }
 }
 
 private fun File.deleteRecursively() {

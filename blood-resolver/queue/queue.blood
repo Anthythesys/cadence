@@ -1,0 +1,192 @@
+namespace cadence_queue
+
+/// Pure port of the queue / playhead state machine (Kotlin QueueRepository).
+///
+/// All state is in-memory: a list of opaque song ids, the playhead index and
+/// the playback position. No stream URL ever appears in this type, so the
+/// "never persist a URL" guarantee holds trivially, and there is no I/O,
+/// clock or FFI at all: every operation is a pure function on a value. The
+/// whole package is caps: [] and fully model-checkable.
+///
+/// The host (Kotlin/JNI) owns persistence, artwork, metadata and the media3
+/// timeline; this core only owns the decide layer.
+@derive(Eq, Hash, Show)
+pub struct QueueItem {
+    pub id: str,
+}
+
+@derive(Eq, Hash, Show)
+pub struct Queue {
+    pub items: Vec<QueueItem>,
+    pub index: u64,
+    pub position_ms: u64,
+}
+
+pub fn Queue.new() -> Queue {
+    Queue {
+        items: Vec.new<QueueItem>(),
+        index: 0,
+        position_ms: 0
+    }
+}
+
+/// Clamp idx into [0, max_size - 1]; 0 when max_size == 0.
+/// Faithful port of QueueRepository.coerceIndex (u64 drops the no-op max(0,·)).
+pub fn Queue.coerce_index(idx: u64, max_size: u64) -> u64 {
+    if max_size == 0 {
+        0
+    } else if idx >= max_size {
+        max_size - 1
+    } else {
+        idx
+    }
+}
+
+/// Id of the song at the playhead, or None for an empty queue.
+pub fn Queue.current(q: view Queue) -> Option<str> {
+    if q.items.len() == 0 {
+        Option.None
+    } else {
+        match try std.Vec.get(q.items, q.index) {
+            .Ok(it) => Option.Some(it.id),
+            .Err(_) => Option.None
+        }
+    }
+}
+
+pub fn Queue.contains_id(q: view Queue, id: str) -> bool {
+    std.Vec.contains(q.items, QueueItem { id: id.clone() })
+}
+
+/// Append a song if not already present (dedup by id). Faithful port of
+/// QueueRepository.enqueue. Returns true when a song was appended.
+pub fn Queue.enqueue(mut q: Queue, id: str) -> bool {
+    if std.Vec.contains(q.items, QueueItem { id: id.clone() }) {
+        return false
+    }
+    q.items.push(QueueItem { id: id.clone() })
+    q.index = Queue.coerce_index(q.index, q.items.len())
+    true
+}
+
+/// Remove the song with id, re-coerce the index and reset position_ms.
+/// Faithful port of QueueRepository.remove. Returns true when removed.
+///
+/// Note (faithful quirk): removing a song *before* the playhead re-coerces the
+/// index but does NOT re-identify the playing song, so the playhead silently
+/// shifts to a different id. The model checker documents this.
+pub fn Queue.remove(mut q: Queue, id: str) -> bool {
+    let item = QueueItem { id: id.clone() }
+    if !std.Vec.contains(q.items, item.clone()) {
+        return false
+    }
+    match try std.Vec.index_of(q.items, item) {
+        .Ok(i) => {
+            match try std.Vec.remove(mut q.items, i) {
+                .Ok(_) => {},
+                .Err(_) => return false
+            }
+            q.index = Queue.coerce_index(q.index, q.items.len())
+            q.position_ms = 0
+            true
+        },
+        .Err(_) => false
+    }
+}
+
+/// Reorder the song at position from to position to, keeping the currently
+/// playing song uninterrupted: the playhead is re-pointed at the SAME id after
+/// the rearrangement. This is the corrected interrupt-safe version of the
+/// Kotlin move. Returns false for out-of-bounds positions.
+pub fn Queue.reorder(mut q: Queue, from: u64, to: u64) -> bool {
+    let n = q.items.len()
+    if from >= n || to >= n {
+        return false
+    }
+    // Identity of the current song (n >= 1 here since from < n).
+    let current = match try std.Vec.get(q.items, q.index) {
+        .Ok(it) => it.id,
+        .Err(_) => ""
+    }
+    let removed = match try std.Vec.remove(mut q.items, from) {
+        .Ok(x) => x,
+        .Err(_) => return false
+    }
+    // After removal the list is n-1; clamp the insertion point like the app.
+    let cap = if q.items.len() == 0 { 0 } else { q.items.len() - 1 }
+    let safe_to = if to > cap { cap } else { to }
+    match try std.Vec.insert(mut q.items, safe_to, removed) {
+        .Ok(_) => {},
+        .Err(_) => return false
+    }
+    // Re-point the playhead at the same song (identity-preserving).
+    q.index = match try std.Vec.index_of(q.items, QueueItem { id: current.clone() }) {
+        .Ok(i) => i,
+        .Err(_) => Queue.coerce_index(q.index, q.items.len())
+    }
+    true
+}
+
+/// Index arithmetic from the ORIGINAL Kotlin QueueRepository.move (pre-fix):
+/// coerce(index - (index > from ? 1 : 0), new_len). It is NOT interrupt-safe —
+/// moving a song to before the playhead leaves the index pointing at a
+/// different song. The app's move() was fixed to track the playing song by
+/// identity; this formula is kept only as the buggy reference the model
+/// checker uses to demonstrate the drift (see queue_model_tests.blood).
+fn Queue.reorder_index_app(index: u64, from: u64, new_len: u64) -> u64 {
+    let adj = index - if index > from { 1 } else { 0 }
+    Queue.coerce_index(adj, new_len)
+}
+
+/// Exact port of the ORIGINAL (pre-fix) Kotlin move arithmetic (NOT
+/// interrupt-safe). Same rearrangement as Queue.reorder but the index uses the
+/// old formula, so the playhead can drift off the playing song. Package-private:
+/// used only by tests and the model checker to demonstrate the bug, not public API.
+fn Queue.reorder_app(mut q: Queue, from: u64, to: u64) -> bool {
+    let n = q.items.len()
+    if from >= n || to >= n {
+        return false
+    }
+    let old_index = q.index
+    let removed = match try std.Vec.remove(mut q.items, from) {
+        .Ok(x) => x,
+        .Err(_) => return false
+    }
+    let cap = if q.items.len() == 0 { 0 } else { q.items.len() - 1 }
+    let safe_to = if to > cap { cap } else { to }
+    match try std.Vec.insert(mut q.items, safe_to, removed) {
+        .Ok(_) => {},
+        .Err(_) => return false
+    }
+    q.index = Queue.reorder_index_app(old_index, from, q.items.len())
+    true
+}
+
+/// Replace the whole queue with ids, starting at current_index. Faithful port
+/// of QueueRepository.replaceAll (no dedup: the caller owns the input).
+pub fn Queue.replace_all(mut q: Queue, ids: [str], current_index: u64, position_ms: u64) -> () {
+    let items = Vec.new<QueueItem>()
+    for id in ids {
+        items.push(QueueItem { id: id.clone() })
+    }
+    q.items = items
+    q.index = Queue.coerce_index(current_index, q.items.len())
+    q.position_ms = position_ms
+}
+
+/// Empty the queue. Faithful port of QueueRepository.clearQueue.
+pub fn Queue.clear(mut q: Queue) -> () {
+    q.items = Vec.new<QueueItem>()
+    q.index = 0
+    q.position_ms = 0
+}
+
+/// Structural invariant: the playhead index is always valid for the list.
+pub fn Queue.invariants_ok(q: view Queue) -> bool {
+    let n = q.items.len()
+    if n == 0 {
+        q.index == 0
+    } else {
+        q.index < n
+    }
+}

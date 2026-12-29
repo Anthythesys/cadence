@@ -1,0 +1,130 @@
+namespace cadence_queue
+
+/// Model-checking the queue / playhead invariant:
+///   "the playhead index always points at the currently playing song".
+///
+/// The model drives the REAL core ops (Queue.enqueue / remove / reorder) over a
+/// bounded universe so exploration is finite:
+///   - song ids come from {a, b, c}; dedup keeps items a unique subset, so the
+///     reachable state space is small.
+///   - Enqueue / Remove recompute current_id := items[index] (the app resets
+///     position and accepts the new current song on those).
+///   - Reorder keeps current_id fixed (the user is only reordering; the playing
+///     song must not change) and the checker verifies items[index] still equals
+///     it.
+///
+/// Two configurations:
+///   app_arith = false -> Queue.reorder      (corrected, interrupt-safe): Proved
+///   app_arith = true  -> Queue.reorder_app  (current Kotlin move): Violated
+/// Demonstrating that the checker catches the playhead-drift bug in the app's
+/// current move arithmetic.
+@derive(Eq, Hash, Show)
+pub struct MState {
+    pub q: Queue,
+    pub current_id: str,
+}
+
+@derive(Eq, Hash, Show)
+pub enum QAction {
+    Enq { id: str },
+    Rem { id: str },
+    Re { from: u64, to: u64 },
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct QModel {
+    pub app_arith: bool,
+}
+
+impl verify.Model<MState, QAction> for QModel {
+    fn init(_m: Self, mut out: Vec<MState>) {
+        out.push(MState { q: Queue.new(), current_id: "" })
+    }
+
+    fn actions(_m: Self, s: MState, mut out: Vec<QAction>) {
+        out.push(QAction.Enq { id: "a" })
+        out.push(QAction.Enq { id: "b" })
+        out.push(QAction.Enq { id: "c" })
+        out.push(QAction.Rem { id: "a" })
+        out.push(QAction.Rem { id: "b" })
+        out.push(QAction.Rem { id: "c" })
+        let n = s.q.items.len()
+        for from in 0..n {
+            for to in 0..n {
+                out.push(QAction.Re { from, to })
+            }
+        }
+    }
+
+    fn step(m: Self, s: MState, a: QAction) -> Option<MState> {
+        let saved_current = s.current_id.clone()
+        let q = s.q.clone()
+        match a {
+            .Enq { id } => {
+                let _ = q.enqueue(id)
+                let current_id = match q.current() {
+                    Option.Some(i) => i,
+                    Option.None => ""
+                }
+                Option.Some(MState { q, current_id })
+            },
+            .Rem { id } => {
+                let _ = q.remove(id)
+                let current_id = match q.current() {
+                    Option.Some(i) => i,
+                    Option.None => ""
+                }
+                Option.Some(MState { q, current_id })
+            },
+            .Re { from, to } => {
+                let ok = if m.app_arith {
+                    q.reorder_app(from, to)
+                } else {
+                    q.reorder(from, to)
+                }
+                if !ok {
+                    return Option.None
+                }
+                // Reorder must NOT change the playing song.
+                Option.Some(MState { q, current_id: saved_current })
+            }
+        }
+    }
+
+    fn check(_m: Self, s: MState, mut broken: Vec<verify.FailureId>) {
+        if !Queue.invariants_ok(s.q) {
+            broken.push(verify.FailureId.invariant(
+                "queue", verify.FailureKind.Custom("playhead_out_of_range")
+            ))
+        }
+        if s.q.items.len() == 0 {
+            if s.current_id != "" {
+                broken.push(verify.FailureId.invariant(
+                    "queue", verify.FailureKind.Custom("current_id_set_on_empty")
+                ))
+            }
+        } else {
+            let at = match try std.Vec.get(s.q.items, s.q.index) {
+                .Ok(it) => it.id,
+                .Err(_) => ""
+            }
+            if at != s.current_id {
+                broken.push(verify.FailureId.invariant(
+                    "queue", verify.FailureKind.Custom("playhead_drifted")
+                ))
+            }
+        }
+    }
+}
+
+test "corrected reorder keeps the playhead on the playing song" {
+    let spec = verify.spec<QModel, MState, QAction>(QModel { app_arith: false })
+    let report = spec.try_explore(.{ name: "queue_corrected" })
+    report.verdict.assert_proved()
+}
+
+test "current app move arithmetic drifts the playhead off the playing song" {
+    let spec = verify.spec<QModel, MState, QAction>(QModel { app_arith: true })
+    let report = spec.try_explore(.{ name: "queue_app_arith" })
+    report.verdict.assert_violated()
+}
